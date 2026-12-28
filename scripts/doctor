@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Check the local editing tools. Optionally build a one-minute synthetic movie."""
+
+import argparse
+import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from video_composer import __version__
+from video_composer.preflight import (
+    DEFAULT_FFMPEG,
+    DEFAULT_FFPROBE,
+    DEFAULT_OPENSHOT,
+    ToolPaths,
+    check_tools,
+)
+
+
+def demo(ffmpeg):
+    from video_composer.trip import fresh
+
+    base = Path.home() / "Movies" / "video-composer"
+    source = fresh(base, "demo-clips")
+    source.mkdir(mode=0o700, parents=True)
+    print(f"Creating three silent test clips in {source}", flush=True)
+    for i, (pattern, rate) in enumerate([("testsrc2", 24), ("smptebars", 30), ("testsrc", 60)], 1):
+        subprocess.run(
+            [
+                str(ffmpeg),
+                "-v",
+                "error",
+                "-nostdin",
+                "-n",
+                "-f",
+                "lavfi",
+                "-i",
+                f"{pattern}=size=640x360:rate={rate}:duration=22",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                str(source / f"pattern-{i}.mp4"),
+            ],
+            check=True,
+        )
+    return subprocess.call(
+        [sys.executable, str(Path(__file__).with_name("compose")), str(source), "60", "demo-film"]
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--demo", action="store_true", help="create synthetic clips, an MP4 and an editable project"
+    )
+    args = parser.parse_args()
+    print(
+        f"Video Composer {__version__} | Python {platform.python_version()} | {platform.system()} {platform.machine()}"
+    )
+    if sys.version_info < (3, 9):
+        print("Python 3.9 or newer is required.", file=sys.stderr)
+        return 1
+    if sys.platform != "darwin":
+        print("This preview has only been tested on macOS.", file=sys.stderr)
+    tools, issues = check_tools(
+        ToolPaths(Path(DEFAULT_OPENSHOT), Path(DEFAULT_FFMPEG), Path(DEFAULT_FFPROBE))
+    )
+    for name, path in vars(tools).items():
+        print(f"VC_{name.upper()} = {path}")
+    for issue in issues:
+        print(issue.message, file=sys.stderr)
+    if issues:
+        print(
+            "Set the corresponding VC_ variable to an absolute executable path and retry.", file=sys.stderr
+        )
+        return 1
+    print("All three command-line probes passed.", flush=True)
+    if args.demo:
+        try:
+            return demo(tools.ffmpeg)
+        except (OSError, subprocess.CalledProcessError, ValueError) as exc:
+            print(f"Demo failed. {exc}", file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    raise SystemExit(main())

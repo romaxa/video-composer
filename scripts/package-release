@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Create a deterministic source ZIP from the reviewed file list, without Git history."""
+
+import argparse
+import hashlib
+import io
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from video_composer import __version__
+
+NAME = f"video-composer-{__version__}"
+
+
+def source_files(root):
+    manifest = root / "release-files.txt"
+    if manifest.is_symlink():
+        raise ValueError("Release manifest must be a regular file.")
+    names = manifest.read_text(encoding="utf-8").splitlines()
+    if names != sorted(set(names)) or "release-files.txt" not in names:
+        raise ValueError("Expected a sorted, unique release manifest including itself.")
+    for name in names:
+        path = root / name
+        if not name or path.resolve() != path or path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing or linked release file: {name}")
+        if name not in {
+            ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "README.md", "ROADMAP.md",
+            "reference/README.md", "release-files.txt",
+        }:
+            kinds = {
+                "scripts": {""},
+                "src/video_composer": {".py", ".swift"},
+                "docs": {".md"},
+                "tests": {".py"},
+            }
+            if path.suffix not in kinds.get(
+                str(path.parent.relative_to(root)), set()
+            ) or path.name.startswith("."):
+                raise ValueError(f"Invalid release path: {name}")
+        if name != path.relative_to(root).as_posix() or " " in name:
+            raise ValueError(f"Invalid release path: {name}")
+        data = path.read_bytes()
+        if b"\x00" in data or not data.decode("utf-8").strip():
+            raise ValueError(f"Expected a text source file: {name}")
+        yield name, data
+        if name == "docs/agent-guide.md":
+            # The development checkout has machine-specific directions at the root.
+            yield "AGENTS.md", data
+
+
+def build(root):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as bundle:
+        for name, data in source_files(root):
+            info = zipfile.ZipInfo(f"{NAME}/{name}", (2026, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (0o100755 if name.startswith("scripts/") else 0o100644) << 16
+            bundle.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return stream.getvalue()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path.home() / "Movies/video-composer/releases")
+    folder = parser.parse_args().output.expanduser().resolve()
+    bundle = folder / (NAME + ".zip")
+    checksum = folder / (NAME + ".zip.sha256")
+    if any(os.path.lexists(p) for p in (bundle, checksum)):
+        parser.error("Choose a new --output folder to preserve the previous candidate.")
+    data = build(ROOT)
+    digest = hashlib.sha256(data).hexdigest()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with bundle.open("xb") as handle:
+        handle.write(data)
+    with checksum.open("x", encoding="utf-8") as handle:
+        handle.write(f"{digest}  {bundle.name}\n")
+    print(bundle)
+    print(checksum)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    main()

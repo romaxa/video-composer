@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Create a local film in a new, shell-friendly folder under ~/Movies/video-composer."""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import sys
+import unicodedata
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from video_composer import cli
+
+
+def output_folder(root: Path, title: str) -> Path:
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    name = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower())[:64].strip("-") or "film"
+    candidate = root / name
+    version = 1
+    while os.path.lexists(candidate):
+        version += 1
+        candidate = root / f"{name}-{version:02d}"
+    return candidate
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path, help="folder containing the original clips")
+    parser.add_argument("seconds", help="target duration in whole seconds, 60–300")
+    parser.add_argument("title", nargs="?", help="output name, defaults to the source folder name")
+    parser.add_argument("--description", help="optional local note")
+    parser.add_argument("--analysis-brief", help="text allowed for optional thumbnail review")
+    parser.add_argument("--review-mode", choices=("none", "codex"), default="none")
+    parser.add_argument("--review-codex-home", type=Path, help="dedicated review CODEX_HOME")
+    parser.add_argument("--review-approval", type=Path, help="local review approval receipt")
+    parser.add_argument("--outfit", action="append", default=[], metavar="LABEL=DESCRIPTION", help="local outfit description")
+    parser.add_argument("--outfit-sample", action="append", default=[], metavar="LABEL=/absolute/sample.jpg:x,y,width,height", help="local outfit sample and box")
+    parser.add_argument("--outfit-day", action="append", default=[], metavar="DAY:LABEL=DESCRIPTION", help="local day-specific outfit description")
+    parser.add_argument("--finish", type=Path, help="JSON recipe for a separate finished.mp4")
+    args = parser.parse_args()
+    work = output_folder(Path.home() / "Movies" / "video-composer", args.title or args.source.name)
+    command = ["compose", "--source", str(args.source), "--work", str(work), "--duration-seconds", args.seconds]
+    if args.description is not None:
+        command.extend(["--description", args.description])
+    if args.analysis_brief is not None:
+        command.extend(["--analysis-brief", args.analysis_brief])
+    if args.review_mode != "none":
+        command.extend(["--review-mode", args.review_mode])
+    if args.review_codex_home is not None:
+        command.extend(["--review-codex-home", str(args.review_codex_home)])
+    if args.review_approval is not None:
+        command.extend(["--review-approval", str(args.review_approval)])
+    for outfit in args.outfit:
+        command.extend(["--outfit", outfit])
+    for sample in args.outfit_sample:
+        command.extend(["--outfit-sample", sample])
+    for day in args.outfit_day:
+        command.extend(["--outfit-day", day])
+    if args.finish is not None:
+        command.extend(["--finish", str(args.finish)])
+    result = cli.main(command)
+    if result == 0:
+        film = f"~/Movies/video-composer/{work.name}/first-film"
+        watch = f"~/Movies/video-composer/{work.name}/finished" if args.finish is not None else film
+        print(f"open {watch}.mp4", file=sys.stderr)
+        if args.finish is not None:
+            print("The OpenShot project and first-film.mp4 retain the original audio.", file=sys.stderr)
+        # OpenShot's macOS launcher reads project paths from startup arguments.
+        print(f'open -na "OpenShot Video Editor" --args {film}.osp', file=sys.stderr)
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
