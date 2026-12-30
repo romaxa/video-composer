@@ -1,9 +1,13 @@
 # Music, camera sound and reactions
 
-Finishing is an optional local step on a 30 fps MP4. It produces a new
+Finishing accepts 30 fps MP4s and audio-only changes on constant 30000/1001 fps movies. It produces a new
 viewing copy. You can change the choices and rerun it after editing.
 The original movie and the OpenShot project keep their original sound.
 Keep these private if the audio includes anything you want to leave out.
+
+For optional content-based titles and emoji on a 30 or 29.97 fps video, see [scene annotations](annotations.md). This separate pass can also use an existing finished movie.
+
+[Compare tracks from a local library](soundtrack.md) to audition several options. A finishing recipe accepts one soundtrack. The optional `music_sha256` field locks it to the selected file. Dissolves, reactions and scene leveling still use the 30 fps project clock.
 
 ## Use it during creation
 
@@ -46,7 +50,7 @@ destination supports hard links so it can publish the movie without overwriting
 another file. If this check fails on an external drive, choose a folder on
 your Mac and copy the finished MP4 to the drive afterward.
 
-Times are seconds on the final movie clock.
+Times are seconds on the final movie clock. If the camera audio starts late, the mix fills the leading gap with silence before applying the approved sound windows. A mix requires the first picture at the start of the movie. If the video track starts late, export an aligned copy first and review the windows again.
 This example assumes a 90-second movie. Replace all times with cues from
 your own cut and check the result before sharing.
 

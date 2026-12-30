@@ -13,7 +13,7 @@ Video Composer chooses each executable independently when a command starts.
 The first applicable setting wins.
 
 1. An explicit tool flag on a command that accepts it. For example,
-   `scripts/finish` and `scripts/check-action` accept `--ffmpeg` and `--ffprobe`.
+   `scripts/annotate`, `scripts/soundtrack`, `scripts/finish` and `scripts/check-action` accept `--ffmpeg` and `--ffprobe`.
    The Python CLI's `compose` subcommand also accepts `--openshot`.
    Use the environment variables below for `scripts/compose`, `scripts/trip`
    and `scripts/doctor`.
@@ -144,6 +144,8 @@ The [finishing guide](finishing.md) covers `music`, `music_db`, `transitions`,
 | `scripts/doctor --demo` | FFmpeg with the `libx264` encoder for synthetic clips. |
 | [Local outfit filtering](workflows.md#optional-outfit-filtering) | Swift, the macOS SDK and Apple Vision. Pair a local selection brief with an outfit. A composition's `--description` is a local note. |
 | [Motion review](action-review.md) | OpenCV and NumPy for `scripts/check-action --motion`. |
+| [Scene titles and emoji](annotations.md) | Optional Pillow and installed fonts for rendering. Generating cues requires a pinned local Ollama vision profile. |
+| [Music selection](soundtrack.md) | FFmpeg, ffprobe and a local audio file or mounted music directory. The default skips this pass. |
 | [Finishing helpers](finishing.md) | Swift and AppKit for reactions. The optional `scripts/suggest-ambience` helper uses `faster-whisper==1.2.1`. |
 
 **Tests only.** `VC_NATIVE=1` enables native integration tests and

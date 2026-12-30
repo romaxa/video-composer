@@ -11,7 +11,7 @@ import unicodedata
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from video_composer import cli
+from video_composer import annotations, cli, soundtrack
 
 
 def output_folder(root: Path, title: str) -> Path:
@@ -39,6 +39,8 @@ def main() -> int:
     parser.add_argument("--outfit-sample", action="append", default=[], metavar="LABEL=/absolute/sample.jpg:x,y,width,height", help="local outfit sample and box")
     parser.add_argument("--outfit-day", action="append", default=[], metavar="DAY:LABEL=DESCRIPTION", help="local day-specific outfit description")
     parser.add_argument("--finish", type=Path, help="JSON recipe for a separate finished.mp4")
+    annotations.add_options(parser)
+    soundtrack.add_options(parser)
     args = parser.parse_args()
     work = output_folder(Path.home() / "Movies" / "video-composer", args.title or args.source.name)
     command = ["compose", "--source", str(args.source), "--work", str(work), "--duration-seconds", args.seconds]
@@ -60,11 +62,36 @@ def main() -> int:
         command.extend(["--outfit-day", day])
     if args.finish is not None:
         command.extend(["--finish", str(args.finish)])
+    try:
+        soundtrack.check_options(args)
+    except ValueError as e:
+        parser.error(str(e))
+    if args.music:
+        command.extend(["--music", args.music, "--music-theme", args.music_theme, "--music-limit", str(args.music_limit)])
+        if args.music_instrumental:
+            command.append("--music-instrumental")
+        for flag in ("music_library", "music_cache", "music_preview"):
+            value = getattr(args, flag)
+            if value is not None:
+                command.extend(["--" + flag.replace("_", "-"), str(value)])
+    if args.annotations != "off":
+        command.extend(["--annotations", args.annotations, "--annotation-max-calls", str(args.annotation_max_calls)])
+        for flag in ("annotation_style", "annotation_profile", "places"):
+            value = getattr(args, flag)
+            if value is not None:
+                command.extend(["--" + flag.replace("_", "-"), str(value)])
     result = cli.main(command)
     if result == 0:
         film = f"~/Movies/video-composer/{work.name}/first-film"
         watch = f"~/Movies/video-composer/{work.name}/finished" if args.finish is not None else film
-        print(f"open {watch}.mp4", file=sys.stderr)
+        if args.annotations != "off":
+            watch = f"~/Movies/video-composer/{work.name}/annotated"
+        if args.music:
+            previews = args.music_preview if args.music_preview is not None else args.music == "auto"
+            target = "index.html" if previews else "scored-01.mp4"
+            print(f"open ~/Movies/video-composer/{work.name}/soundtrack/{target}", file=sys.stderr)
+        else:
+            print(f"open {watch}.mp4", file=sys.stderr)
         if args.finish is not None:
             print("The OpenShot project and first-film.mp4 retain the original audio.", file=sys.stderr)
         # OpenShot's macOS launcher reads project paths from startup arguments.

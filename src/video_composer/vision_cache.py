@@ -1,7 +1,6 @@
 """Verified observations are portable between topics. Permissions never are."""
 from __future__ import annotations
 
-from dataclasses import asdict
 import hashlib
 from pathlib import Path
 
@@ -11,7 +10,7 @@ from .vision_provider import PROMPT, VisionError, validate_reply, parse_json
 
 
 def vision_digest(profile, ffmpeg, config):
-    return digest([2, asdict(profile), str(ffmpeg), stamp(Path(ffmpeg)), "jpeg-480-q4-30fps",
+    return digest([2, profile.to_dict(), str(ffmpeg), stamp(Path(ffmpeg)), "jpeg-480-q4-30fps",
                    config["sampling"], PROMPT])
 
 

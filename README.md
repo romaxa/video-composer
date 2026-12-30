@@ -18,7 +18,7 @@ The [agent guide](docs/agent-guide.md) is also included as `AGENTS.md` in the re
 
 ## Choose a workflow
 
-**0.1.0-rc.4** is a command-line preview. The two starting points serve different collections.
+**0.1.0-rc.6** is a command-line preview. The two starting points serve different collections.
 
 | What you have | Start here | How it chooses footage |
 | --- | --- | --- |
@@ -28,6 +28,8 @@ The [agent guide](docs/agent-guide.md) is also included as `AGENTS.md` in the re
 Both produce a 1280 × 720 movie at 30 fps with stereo audio. The project links to the original videos, so keep them in place. The automatic cut accepts MP4, MOV, MKV, M4V and AVI files. Copy camera or phone files onto the Mac first. For JPEGs, add `--photos still` or `--photos motion` to a new trip. Keep the generated `photos/` folder beside the project. Clock synchronization and reliable fall detection remain outside this preview.
 
 ## Set up
+
+macOS is the primary platform. Some trip, annotation and soundtrack workflows have also been tested on Ubuntu under WSL. The `open` examples, macOS app paths and Swift helpers are specific to macOS. Set the [tool paths](docs/CONFIGURATION.md) for your environment.
 
 1. Extract the full source ZIP. In Terminal, change to the extracted folder containing `scripts`, `src` and this README. Run all examples from there.
 2. Install Python 3.9 or later, the OpenShot Video Editor desktop app with its command-line interface, and FFmpeg including ffprobe. OpenShot 4.3.0 was tested. The optional demo uses FFmpeg's libx264 encoder.
@@ -83,8 +85,10 @@ For a single uninterrupted run, omit `--index-only` from the first command. The 
 
 ## Improve the edit
 
+- **Add titles and emoji.** [Review scene suggestions or render a saved plan](docs/annotations.md) with the optional local annotation pass. The clean movie remains available.
 - **Try a theme with a local model.** [Set up optional visual selection](docs/vision.md) for video clips. For fast movement, try `--vision-sampling action` on a short folder first. It examines more frames and makes room for the approach and recovery around supported actions. The default `quality` workflow needs no model.
 - **Keep a whole event.** [Protect a source interval or review motion around a cut](docs/action-review.md). Movement is a cue for a person to review. It cannot tell whether a moment was funny.
+- **Compare soundtracks.** [Audition music from a local folder](docs/soundtrack.md) on the same movie excerpt, then render a selected full-length mix.
 - **Choose what people hear.** [Create a separate viewing copy](docs/finishing.md) with optional audio leveling, a local soundtrack, silence, selected camera sound, dissolves or reactions.
 - **Find a particular outfit.** Try the experimental [local clothing filter](docs/workflows.md). It relies on visible colors and can miss a person behind trees or in a crowd.
 

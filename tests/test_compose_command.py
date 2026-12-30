@@ -54,3 +54,26 @@ class ComposeCommandTest(unittest.TestCase):
                 patch.object(cli, "main", return_value=cli.EXIT_USAGE), redirect_stderr(stderr):
             self.assertEqual(self.command["main"](), cli.EXIT_USAGE)
         self.assertNotIn("open ", stderr.getvalue())
+
+    def test_optional_delivery_handoff_matches_music_mode(self):
+        for flags, output in [
+            (["--music", "auto", "--music-library", "recordings"], "index.html"),
+            (["--music", "score.wav", "--music-preview", "1"], "index.html"),
+            (["--music", "auto", "--music-library", "recordings", "--music-preview", "0"], "scored-01.mp4"),
+            (["--music", "score.wav"], "scored-01.mp4"),
+        ]:
+            with self.subTest(flags=flags), TemporaryDirectory() as temp:
+                args = [str(SCRIPT), "clips", "60", "edit", "--annotations", "titles",
+                        "--annotation-profile", "local.json", *flags]
+                with (
+                    patch.object(Path, "home", return_value=Path(temp)),
+                    patch.object(sys, "argv", args),
+                    patch.object(cli, "main", return_value=0) as compose,
+                    redirect_stderr(StringIO()) as err,
+                ):
+                    self.assertEqual(self.command["main"](), 0)
+                command = compose.call_args.args[0]
+                for flag, value in zip(args[4::2], args[5::2]):
+                    self.assertEqual(command[command.index(flag) + 1], value)
+                self.assertIn(f"edit/soundtrack/{output}", err.getvalue())
+                self.assertIn("edit/first-film.osp", err.getvalue())

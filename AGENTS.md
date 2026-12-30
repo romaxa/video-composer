@@ -37,7 +37,11 @@ open ~/Movies/video-composer/trip-001/attempt-001/first-film.mp4
 open -na "OpenShot Video Editor" --args ~/Movies/video-composer/trip-001/attempt-001/first-film.osp
 ```
 
-Explain that the project links to the source files and the MP4 retains available camera audio. If the user asks for silence or supplies music, use docs/finishing.md to create a separate viewing copy. Verify it and identify which MP4 to share.
+Explain that the project links to the source files and the original MP4 retains available camera audio. If the user asks for silence or specific camera sound windows, see docs/finishing.md.
+
+For optional titles or emoji, see docs/annotations.md. A planned result is an editable cue list. Wait for a verified render before handing off the annotated movie. Check travel labels for personal dates and places.
+
+For requested music, see docs/soundtrack.md. A `previewed` result opens `index.html` for comparison. It does not confirm a full-length mix. After the user picks a number, run `scripts/soundtrack --work "$folder" --select "$number"` and verify the new MP4. When both passes run on a trip, the soundtrack folder sits inside the annotation folder. Keep the original project, explain that the soundtrack replaces camera audio and give the exact viewing copy to open. Keep private media, plans, music metadata and comparison pages out of public packages.
 
 ## Revise a saved edit
 

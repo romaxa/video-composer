@@ -68,7 +68,7 @@ def main():
         print("Python 3.9 or newer is required.", file=sys.stderr)
         return 1
     if sys.platform != "darwin":
-        print("This preview has only been tested on macOS.", file=sys.stderr)
+        print("macOS is the primary platform. Testing on Ubuntu under WSL is limited.", file=sys.stderr)
     tools, issues = check_tools(
         ToolPaths(Path(DEFAULT_OPENSHOT), Path(DEFAULT_FFMPEG), Path(DEFAULT_FFPROBE))
     )

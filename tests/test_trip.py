@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -248,6 +249,57 @@ class TripTest(unittest.TestCase):
             result = trip.main(["--source", str(self.src / "personal-folder"), "--summary"])
         self.assertEqual(result, 1)
         self.assertNotIn("personal-folder", stderr.getvalue())
+
+    def test_summary_postprocessing_does_not_leak_probe_diagnostics(self):
+        # Capture the inherited process descriptors as well as Python's sys.stderr.
+        program = """
+from video_composer import trip
+from unittest.mock import patch
+import sys
+with patch.object(trip, 'execute', return_value={'status': 'verified', 'mp4_path': sys.argv[1]}):
+    raise SystemExit(trip.main(['--resume', '.', '--summary', *sys.argv[2:]]))
+"""
+        probe = self.work.parent / "probe"
+        probe.write_text("#!/bin/sh\necho private-media-path >&2\nexit 1\n")
+        probe.chmod(0o700)
+        source = self.src / "private-media-path.mp4"
+        source.write_bytes(b"synthetic")
+        env = dict(os.environ, VC_FFPROBE=str(probe), PYTHONPATH=str(Path(trip.__file__).parents[1]))
+        for options in (["--music", "score.wav"], ["--annotations", "titles", "--annotation-profile", "local.json"]):
+            with self.subTest(options=options):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-c", program, str(source), *options],
+                    env=env, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Trip failed", result.stderr)
+                self.assertNotIn("private-media-path", result.stdout + result.stderr)
+                self.assertNotIn(str(self.src), result.stdout + result.stderr)
+
+    def test_trip_soundtrack_uses_the_annotated_copy(self):
+        parent = self.work / "attempt-001"
+        report = {
+            "status": "verified", "mp4_path": str(parent / "first-film.mp4"), "files": [],
+            "attempt": str(parent), "actual_frames": 1800, "reused_export": True,
+        }
+        copy = parent / "annotations-001" / "annotated.mp4"
+        cues = {"status": "verified", "mp4_path": str(copy), "cues": 3}
+        with (
+            patch.object(trip, "execute", return_value=report),
+            patch.object(trip.annotations, "deliver", return_value=cues),
+            patch.object(trip.soundtrack, "deliver", return_value={"status": "previewed", "previews": 2}) as mix,
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            result = trip.main(["--resume", str(self.work), "--summary", "--annotations", "both",
+                                "--annotation-profile", "local.json", "--music", "auto",
+                                "--music-library", str(self.src)])
+        self.assertEqual(result, 0)
+        self.assertEqual(mix.call_args.args[1:], (copy, copy.parent / "soundtrack-001"))
+        self.assertEqual(mix.call_args.kwargs["cues"], cues)
+        summary = json.loads(out.getvalue())
+        self.assertEqual(summary["annotations"], {"folder": "annotations-001", "cues": 3})
+        self.assertEqual(summary["soundtrack"], {"folder": "soundtrack-001", "status": "previewed", "previews": 2})
+        self.assertNotIn(str(self.work), out.getvalue())
 
     def test_resume_keeps_partial_export_and_uses_new_attempt(self):
         from video_composer.preflight import PreflightResult, ToolPaths

@@ -50,6 +50,14 @@ class VisionProfile:
     format: str = "json_object"
     token_env: str = ""
     response_model: str = ""
+    reasoning_effort: str = ""
+
+    def to_dict(self):
+        # Preserve pre-option cache keys, pinned recipes and receipts.
+        data = asdict(self)
+        if not self.reasoning_effort:
+            del data["reasoning_effort"]
+        return data
 
 
 def _check_token_transport(profile, url):
@@ -69,6 +77,7 @@ def check_profile(path):
         if (not (local or lan) or not url.port
                 or p.origin != f"{url.scheme}://{host}:{url.port}"
                 or url.scheme not in ("http", "https") or p.local_only is not True
+                or p.reasoning_effort not in ("", "none")
                 or p.backend not in ("ollama", "llama-swap") or p.format not in ("json_object", "json_schema")
                 or not re.fullmatch(r"[a-zA-Z0-9._:/-]{1,128}", p.model)
                 or (p.token_env and not re.fullmatch("VC_VISION_[A-Z0-9_]+", p.token_env))
@@ -127,7 +136,7 @@ def validate_reply(reply, ids):
 def calibration(ffmpeg):
     return [subprocess.check_output([ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
                                      f, "-frames:v", "1", "-vcodec", "mjpeg",
-                                     "-f", "image2pipe", "-"], timeout=15)
+                                     "-f", "image2pipe", "-"], timeout=15, stderr=subprocess.PIPE)
             for f in ("color=c=black:s=160x96", "testsrc2=size=160x96")]
 
 
@@ -188,7 +197,7 @@ class VisionClient:
         finally:
             conn.close()
 
-    def _call(self, text, images, positions, *, probe=False):
+    def _call(self, text, images, positions, *, probe=False, output_format=None):
         if not 1 <= len(images) <= 6 or len(images) != len(positions):
             raise VisionError("invalid_batch")
         stats = self.stats
@@ -200,14 +209,16 @@ class VisionClient:
             data = base64.b64encode(image).decode("ascii")
             parts.append(dict(type="image_url", image_url={"url": "data:image/jpeg;base64," + data}))
         payload = dict(model=self.profile.model, stream=False, temperature=0, max_tokens=2048,
-                               response_format=response_format(self.profile, len(images), probe),
+                               response_format=output_format or response_format(self.profile, len(images), probe),
                                messages=[dict(role="user", content=parts)])
-        if self.profile.backend == "ollama":
+        if self.profile.backend == "ollama" or self.profile.reasoning_effort == "none":
             payload["reasoning_effort"] = "none"
         body = json.dumps(payload).encode()
         if len(body) > 8*1024*1024:
             raise VisionError("oversize_request")
         for attempt in range(2):
+            if attempt and stats["probe_calls"] + stats["vision_calls"] >= self.limit:
+                raise VisionError("budget_exhausted")
             if not probe and self.profile.scope == "lan":
                 if not getattr(self, "authorize", None) or self.authorize() != images:
                     raise VisionError("approval_required")
@@ -231,9 +242,12 @@ class VisionClient:
             choice, = reply["choices"]
             if reply["model"] != (self.profile.response_model or self.profile.model) or choice["finish_reason"] != "stop":
                 raise VisionError("incomplete_reply")
-            return parse_json(choice["message"]["content"])
+            content = choice["message"]["content"]
+        except VisionError:
+            raise
         except (KeyError, ValueError, TypeError):
             raise VisionError("invalid_reply") from None
+        return parse_json(content)
 
     def probe(self, ffmpeg):
         if self.profile.backend == "ollama":
@@ -258,7 +272,7 @@ class VisionClient:
 
 
 def _grant(root, profile, manifest, recipe, decision):
-    return dict(job_id=digest([str(root), recipe]), profile_digest=digest(asdict(profile)),
+    return dict(job_id=digest([str(root), recipe]), profile_digest=digest(profile.to_dict()),
                 manifest_digest=digest(manifest), prompt_digest=digest(PROMPT), decision=decision)
 
 

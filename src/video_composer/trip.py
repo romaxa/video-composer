@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from . import pipeline
+from . import annotations, pipeline, soundtrack
 from .archive import TripCache, read, digest
 from .cli import _outfit_specs
 from .model import InsufficientMaterial, FPS
@@ -103,7 +103,7 @@ def delivery(report):
     return result
 
 
-def _vision_settings(recipe):
+def _vision_profile(recipe):
     config = recipe.get("vision")
     if recipe.get("selection") != "vision":
         if config is not None:
@@ -117,14 +117,14 @@ def _vision_settings(recipe):
             ):
         raise ValueError("Vision requires a topic, profile and positive budget on a video-only job.")
     from .vision_provider import check_profile
-    from dataclasses import asdict
     from .vision_select import validate_rules, topic_constraints
     validate_rules(config.get("rules", {}))
     topic_constraints(recipe["analysis_brief"], config.get("rules", {}))
-    fingerprint = digest(asdict(check_profile(config["profile"])))
+    profile = check_profile(config["profile"])
+    fingerprint = digest(profile.to_dict())
     if config.get("fingerprint") != fingerprint:
         raise ValueError("Vision profile changed. Start a new job.")
-    return config
+    return profile
 
 
 def start(args):
@@ -171,11 +171,10 @@ def start(args):
                                 if args.vision_reuse else None)
         if args.vision_profile:
             from .vision_provider import check_profile
-            from dataclasses import asdict
-            recipe["vision"]["fingerprint"] = digest(asdict(check_profile(args.vision_profile)))
+            recipe["vision"]["fingerprint"] = digest(check_profile(args.vision_profile).to_dict())
     elif args.vision_rules or args.vision_reuse or args.vision_sampling or args.vision_profile or args.vision_max_calls is not None or args.prepare_vision or args.vision_approval:
         raise ValueError("Choose --selection vision for model settings.")
-    _vision_settings(recipe)
+    _vision_profile(recipe)
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
     pipeline.write_json_atomic(root / "trip.json", recipe)
     return root
@@ -198,7 +197,10 @@ def execute(root, *, index_only=False, review_home=None, approval=None, review_r
         except BlockingIOError as exc:
             raise ValueError("Trip job already running.") from exc
         cache = TripCache(root)
-        cache.vision = _vision_settings(recipe)
+        # Use one frozen profile for the job, from receipt validation to the last request.
+        profile = _vision_profile(recipe)
+        cache.vision_profile = profile
+        cache.vision = recipe.get("vision")
         if (prepare_vision or vision_approval) and not cache.vision:
             raise ValueError("Vision mode required.")
         cache.group = recipe.get("group")
@@ -305,9 +307,8 @@ def execute(root, *, index_only=False, review_home=None, approval=None, review_r
             if index_only:
                 return record("indexed", catalog_digest=cache.catalog_digest)
             if cache.vision:
-                from .vision_provider import check_profile, check_grant, stage_manifest
+                from .vision_provider import check_grant, stage_manifest
                 from .vision import plan_batches
-                profile = check_profile(cache.vision["profile"])
                 rules = cache.vision.get("rules", {})
                 for rule in rules.get("exclude", []):
                     if not any(s.sha256 == rule["sha256"] for s in catalog):
@@ -494,8 +495,14 @@ def main(argv=None):
     parser.add_argument("--review-mode", choices=("codex", "none"), default="none")
     parser.add_argument("--review-approval", type=Path)
     parser.add_argument("--review-codex-home", type=Path)
+    annotations.add_options(parser)
+    soundtrack.add_options(parser)
     args = parser.parse_args(argv)
     try:
+        annotations.check_options(args)
+        soundtrack.check_options(args)
+        if (args.annotations != "off" or args.music) and (args.index_only or args.prepare_vision):
+            parser.error("Annotations and soundtracks require an exported film.")
         if args.resume and (
             args.source
             or args.vision_rules or args.vision_sampling or args.vision_reuse
@@ -524,12 +531,31 @@ def main(argv=None):
             summary=args.summary,
             prepare_vision=args.prepare_vision, vision_approval=args.vision_approval,
         )
+        # Annotation requests are an explicit delivery pass, never part of the
+        # pinned selection or an implicit model call on the next resume.
+        if args.annotations != "off" and report["status"] == "verified":
+            movie = Path(report["mp4_path"])
+            annotation_folder = fresh(movie.parent, "annotations")
+            report["annotations"] = annotations.deliver(args, movie, annotation_folder / "annotated.mp4")
+        if args.music and report["status"] == "verified":
+            movie = Path(report.get("annotations", report)["mp4_path"])
+            sound_folder = fresh(movie.parent, "soundtrack")
+            report["soundtrack"] = soundtrack.deliver(args, movie, sound_folder, cues=report.get("annotations"))
         if args.summary:
-            print(json.dumps(brief_report(root, report)))
+            brief = brief_report(root, report)
+            if "annotations" in report:
+                brief["annotations"] = {"folder": annotation_folder.name, "cues": report["annotations"]["cues"]}
+            if "soundtrack" in report:
+                music = report["soundtrack"]
+                brief["soundtrack"] = {
+                    "folder": sound_folder.name, "status": music["status"], "previews": music.get("previews", 0),
+                }
+            print(json.dumps(brief))
             return 0
         print(json.dumps(report, ensure_ascii=False, indent=2))
         if report["status"] == "verified":
-            print("open " + shlex.quote(report["mp4_path"]), file=sys.stderr)
+            watch = report.get("annotations", report)
+            print("open " + shlex.quote(report.get("soundtrack", {}).get("output", watch["mp4_path"])), file=sys.stderr)
             print(
                 'open -na "OpenShot Video Editor" --args ' + shlex.quote(report["osp_path"]), file=sys.stderr
             )

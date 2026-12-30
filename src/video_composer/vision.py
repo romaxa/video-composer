@@ -14,7 +14,7 @@ from .sampling import action_bursts, vision_schedule, refine_windows
 from .vision_select import ACTION, exclusions, intersects, select_events, trace_events
 from .moments import gaps
 from .vision_cache import VisionCache, Budget
-from .vision_provider import VisionClient, VisionError, check_profile
+from .vision_provider import VisionClient, VisionError
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ def merge_observations(rows, catalog, rules):
 
 def vision_cut(request, archive, target):
     config = archive.vision
-    profile = check_profile(config["profile"])
+    profile = archive.vision_profile
     stats = archive.details["vision"]
     budget = Budget(archive.root, config["max_calls"])
     cache = VisionCache(archive, profile, request.ffmpeg_path)

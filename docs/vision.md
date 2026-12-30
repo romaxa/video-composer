@@ -79,6 +79,12 @@ Neighboring requests share one sample. If an action overlaps an ordinary view an
 
 Some providers describe isolated pictures. A single picture cannot establish an action interval. If the supported shots fall short, the editor may use up to one second of neighboring footage on either side of an eligible non-action shot. It leaves protected intervals and action cores intact, stops at dark or excluded spans and other observations, and disables this extension for strict topic filters. If that still leaves a shortfall, some non-action shots can be recovered from per-picture replies. A `series-` candidate requires three or more consecutive samples in a single request, at most half a second apart, covering at least one second. They must agree on the activity and shot type. The original evidence remains unchanged. The rule cannot create jumps, falls, spins, turns or reactions. If the material is still too short the job reports the available duration and stops before export.
 
+## Structured replies through a proxy
+
+The two calibration images can succeed even when a full batch of six images exceeds the response limit. If a llama-swap alias points to an Ollama model that returns `incomplete_reply`, check that the alias returns the expected model name and the server finished generating JSON. If it ran out of tokens, try adding `"reasoning_effort": "none"` alongside `"format": "json_schema"` in the profile. Use this setting only when the upstream supports it. Direct Ollama already sends it. Test a short synthetic clip before using personal material.
+
+Leave the option out to keep the previous request format and cache keys. The client uses the validated profile throughout the run. Changing the setting requires a new job and a fresh LAN approval. An incomplete response never enters the observation cache.
+
 ## Optional server on a private network
 
 Use a separate profile with `scope` set to `lan` and an exact private numeric IPv4 origin with port. Prefer HTTPS with a trusted certificate. Check that the server and any upstream process are local and that its logging policy is acceptable. A client cannot verify a proxy's downstream route.

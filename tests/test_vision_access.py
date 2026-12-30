@@ -83,6 +83,80 @@ class VisionAccess(VisionCase):
             http.assert_not_called()
             https.assert_not_called()
 
+    def test_proxy_reasoning_is_explicit_and_part_of_identity(self):
+        from collections import Counter
+        from video_composer.vision_cache import vision_digest
+        raw = dict(self.server.profile(), backend="llama-swap")
+        self.profile.write_text(json.dumps(raw))
+        original = vp.check_profile(self.profile)
+        self.assertEqual(original.to_dict(), dict(raw, format="json_object", token_env="", response_model=""))
+        self.profile.write_text(json.dumps(dict(raw, reasoning_effort="none")))
+        direct = vp.check_profile(self.profile)
+        ollama = vp.VisionProfile(**self.server.profile())
+        for profile in (original, direct, ollama):
+            client = vp.VisionClient(profile, 2, Counter())
+            client._call("black_id", [b"example"], [0], probe=True)
+            client.observe([b"example"], [0])
+        self.assertEqual(len(self.server.requests), 6)
+        for request in self.server.requests[:2]:
+            self.assertNotIn("reasoning_effort", request)
+        for request in self.server.requests[2:]:
+            self.assertEqual(request["reasoning_effort"], "none")
+        keys = [vision_digest(profile, self.profile, {"sampling": "adaptive"})
+                for profile in (original, direct)]
+        self.assertNotEqual(*keys)
+        receipts = [vp._grant(self.root, profile, {}, {}, "pending") for profile in (original, direct)]
+        self.assertNotEqual(receipts[0]["profile_digest"], receipts[1]["profile_digest"])
+        for setting in ("any", None, 0, False):
+            self.profile.write_text(json.dumps(dict(raw, reasoning_effort=setting)))
+            with self.assertRaisesRegex(vp.VisionError, "invalid_profile"):
+                vp.check_profile(self.profile)
+
+    def test_truncated_observation_is_not_accepted(self):
+        from collections import Counter
+        client = vp.VisionClient(vp.check_profile(self.profile), 1, Counter())
+        reply = dict(model="fixture", choices=[dict(finish_reason="length", message={"content": "{"})])
+        with patch.object(client, "request", return_value=reply):
+            with self.assertRaisesRegex(vp.VisionError, "incomplete_reply"):
+                client.observe([b"example"], [0])
+        self.assertEqual(client.stats["vision_calls"], 1)
+        self.assertEqual(client.stats["accepted_frames"], 0)
+
+    def test_changed_proxy_setting_invalidates_job_and_grant(self):
+        self.media()
+        self.lan()
+        job = self.root/"job"
+        with patch.object(vp.VisionClient, "request", side_effect=AssertionError("unexpected traffic")), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(trip.main(self.args()+["--prepare-vision"]), 0)
+            grant = job/"vision-grant.json"
+            grant.write_text(json.dumps(dict(read(grant), decision="approved")))
+            self.profile.write_text(json.dumps(dict(read(self.profile), reasoning_effort="none")))
+            with self.assertRaisesRegex(ValueError, "Vision profile changed"):
+                trip.execute(job, vision_approval=grant)
+            with self.assertRaisesRegex(vp.VisionError, "approval_required"):
+                vp.check_grant(job, grant, vp.check_profile(self.profile),
+                               read(job/"vision-manifest.json"), read(job/"trip.json"))
+
+    def test_profile_pinned_for_the_whole_invocation(self):
+        self.media()
+        raw = dict(self.server.profile(), backend="llama-swap", reasoning_effort="none")
+        self.profile.write_text(json.dumps(raw))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(trip.main(self.args()+["--index-only"]), 0)
+        original = vp.check_profile
+        def load_then_update(path):
+            profile = original(path)
+            self.profile.write_text(json.dumps(dict(raw, model="changed")))
+            return profile
+        with patch.object(vp, "check_profile", side_effect=load_then_update) as load:
+            self.run_to_cut(["--resume", str(self.root/"job"), "--summary"])
+            load.assert_called_once()
+        self.assertTrue(self.server.requests)
+        self.assertTrue(all(r["model"] == "fixture" for r in self.server.requests))
+        with self.assertRaisesRegex(ValueError, "Vision profile changed"):
+            trip.execute(self.root/"job")
+
     def test_origin_and_credentials(self):
         import os
         profile = self.server.profile()
