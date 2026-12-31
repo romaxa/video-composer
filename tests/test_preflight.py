@@ -77,7 +77,10 @@ class PreflightTest(unittest.TestCase):
             self.assertTrue(lines)
             self.assertEqual(0, len(lines) % 2)
             self.assertTrue(all(lines[index].startswith("Preflight error: ") for index in range(0, len(lines), 2)))
-            self.assertTrue(all(lines[index].startswith("Исправление: ") for index in range(1, len(lines), 2)))
+            self.assertTrue(all(lines[index].startswith("Fix: ") for index in range(1, len(lines), 2)))
+            self.assertIn("Choose an existing source folder you can read.", lines[1])
+            for variable in ("VC_OPENSHOT", "VC_FFMPEG", "VC_FFPROBE"):
+                self.assertIn(f"Set {variable} to the absolute path", stderr.getvalue())
 
     def test_rejects_equal_nested_and_containing_work_paths_before_creation(self) -> None:
         with tempfile.TemporaryDirectory(prefix="video-composer-boundary-") as temporary:

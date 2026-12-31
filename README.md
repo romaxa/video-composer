@@ -18,7 +18,7 @@ The [agent guide](docs/agent-guide.md) is also included as `AGENTS.md` in the re
 
 ## Choose a workflow
 
-**0.1.0-rc.6** is a command-line preview. The two starting points serve different collections.
+**0.1.0-rc.7** is a command-line preview. The two starting points serve different collections.
 
 | What you have | Start here | How it chooses footage |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ scripts/trip --source "$HOME/Movies/trip-clips" --work "$job" --seconds 90 --ind
 scripts/trip --resume "$job"
 ```
 
-If the archive spans multiple trips, inspect the groups in the index. The default picks the longest group with enough footage. A gap of more than seven days starts a new group. Missing dates form their own group. For a specific group, start a fresh job with `--group 2`, for example. Use `--group all` to combine them. The original camera dates stay unchanged.
+If the archive spans multiple trips, inspect the groups in the index. A gap of more than seven days starts a new group. Missing dates form their own group. The default picks the longest group. If you protect moments with `--keep`, it selects only the groups containing those moments. For a specific group, start a fresh job with `--group 2`, for example. Use `--group all` to combine them. The original camera dates stay unchanged.
 
 The local planner checks for unusually dark, frozen, blurry or shaky footage. It can still miss a bad shot or flag an intentional one. These checks cannot identify the funniest moment or recognize a person. Use `--selection time` to skip screening.
 
@@ -100,7 +100,9 @@ See the [configuration guide](docs/CONFIGURATION.md) for tool paths, optional fe
 
 The [research and credits guide](reference/README.md) links to the open-source projects, editing skills and model research we studied before building Video Composer. It covers how to keep a whole event in a cut, find moments across long recordings and preserve an editable timeline.
 
-See the [release notes](CHANGELOG.md), [roadmap](ROADMAP.md) and [developer and testing notes](docs/development.md). Detailed Russian guides cover [trip jobs and revisions](docs/trip-jobs.md) and [local selection](docs/local-selection.md). Some command-line messages are in Russian.
+The guides to [trip jobs and revisions](docs/trip-jobs.md) and [local selection](docs/local-selection.md) include step-by-step examples. The documentation and command-line messages are in English. You can still use Russian for project notes, supported selection requests, outfit descriptions and [vision topics](docs/vision.md).
+
+See the [release notes](CHANGELOG.md), [roadmap](ROADMAP.md) and [developer and testing notes](docs/development.md).
 
 ## License
 

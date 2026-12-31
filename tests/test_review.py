@@ -158,7 +158,7 @@ class ReviewBoundaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             request, home, binary, sentinels = self._fixture(root)
-            runner, events = Runner(request.stage_dir), []
+            runner, events, notices = Runner(request.stage_dir), [], []
             with mock.patch.object(review, "probe_os_isolation") as probe:
                 result = review.run_review(
                     request,
@@ -166,11 +166,17 @@ class ReviewBoundaryTest(unittest.TestCase):
                     home,
                     codex_path=binary,
                     runner=runner,
+                    disclosure=notices.append,
                     event_callback=events.append,
                     sentinels=sentinels,
                 )
             self.assertEqual(result[0].asset_id, "a0001")
             self.assertEqual(events, ["disclosure", "invocation"])
+            self.assertEqual(len(notices), 1)
+            self.assertIn("filtered brief", notices[0])
+            self.assertIn("thumbnails to Codex", notices[0])
+            self.assertIn("omit the original recording's metadata", notices[0])
+            self.assertIn("People and places in the images may still be recognizable", notices[0])
             self.assertEqual(len(runner.calls), 3, "version, help, one provider only")
             probe.assert_called_once()
 

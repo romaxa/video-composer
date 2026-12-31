@@ -20,6 +20,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_language_check_applies_to_public_markdown_only(self):
+        with patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode", True):
+            package = runpy.run_path(str(ROOT / "scripts" / "package-release"))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for directory in ("docs", "reference", "tests"):
+                (root / directory).mkdir()
+            guides = ("README.md", "docs/agent-guide.md", "reference/README.md")
+            (root / "release-files.txt").write_text(
+                "\n".join([*guides, "release-files.txt", "tests/example.py"]), encoding="utf-8"
+            )
+            for guide in guides:
+                (root / guide).write_text("# Film guide — café footage 🎬\n", encoding="utf-8")
+            (root / "tests/example.py").write_text('brief = "прыжки"\n', encoding="utf-8")
+            (root / "docs/private.md").write_text("Заметки", encoding="utf-8")
+            package["build"](root)
+            for guide in guides:
+                with self.subTest(guide=guide):
+                    path = root / guide
+                    original = path.read_text(encoding="utf-8")
+                    path.write_text(original + "\nОтбор кадров\n", encoding="utf-8")
+                    with self.assertRaises(ValueError) as error:
+                        package["build"](root)
+                    self.assertIn(f"Cyrillic text in {guide} at line 3", str(error.exception))
+                    self.assertNotIn("Отбор кадров", str(error.exception))
+                    path.write_text(original, encoding="utf-8")
+
     def test_packaged_text_has_no_personal_paths_or_credential_markers(self):
         # Keep failure output safe to share. These patterns supplement manual review.
         markers = {

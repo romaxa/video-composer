@@ -44,6 +44,18 @@ def candidate(
 
 
 class SelectionPolicyTest(unittest.TestCase):
+    def test_english_and_russian_outfit_briefs_have_the_same_effect(self) -> None:
+        for english, russian in (
+            ("only A", "только A"),
+            ("more A", "больше A"),
+            ("A and B together", "A и B вместе"),
+            ("A jumps", "A прыгает"),
+        ):
+            with self.subTest(brief=english):
+                constraints = select.parse_brief(english)
+                self.assertNotEqual(constraints, select.parse_brief(""))
+                self.assertEqual(constraints, select.parse_brief(russian))
+
     def test_exclusions_apply_before_preferences_and_shortfall_is_measured(self) -> None:
         self.assertTrue(
             hasattr(select, "select_candidates"), "selector API must expose local candidate selection"

@@ -109,11 +109,11 @@ def _classify_compose_error(error: Exception) -> int:
 
 def _show_progress(stage: str) -> None:
     messages = {
-        "preparing": "Чтение метаданных и проверка выбранных исходников…",
-        "project_saved": "Проект OpenShot сохранён.",
-        "exporting": "Повторное открытие проекта и экспорт MP4…",
-        "verifying": "Проверка склеек, звука, длительности и целостности исходников…",
-        "verified": "Проверка пройдена. Отчёт сохранён в report.json.",
+        "preparing": "Reading metadata and checking the selected source files…",
+        "project_saved": "OpenShot project saved.",
+        "exporting": "Reopening the project and exporting the MP4…",
+        "verifying": "Checking cuts, audio, duration and source file integrity…",
+        "verified": "Verification passed. Report saved to report.json.",
     }
     if stage in messages:
         print(messages[stage], file=sys.stderr, flush=True)
@@ -127,12 +127,12 @@ def build_parser() -> argparse.ArgumentParser:
             "--work /absolute/path/to/work --duration-seconds 60 "
             "--analysis-brief \"family and mountains\" --review-mode none "
             f'--openshot "{DEFAULT_OPENSHOT}" --ffmpeg "{DEFAULT_FFMPEG}" --ffprobe "{DEFAULT_FFPROBE}"\n'
-            "--description — локальная заметка, которая не уходит в анализ."
+            "--description stores a local note that is never sent for review."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    approval_parser = commands.add_parser("review-approval", help="записать или проверить локальную квитанцию privacy review")
+    approval_parser = commands.add_parser("review-approval", help="save or verify a local approval receipt for external review")
     approval_commands = approval_parser.add_subparsers(dest="approval_command", required=True)
     for name in ("write", "verify"):
         receipt = approval_commands.add_parser(name)
@@ -141,7 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
     write_receipt = approval_commands.choices["write"]
     write_receipt.add_argument("--account-label")
     write_receipt.add_argument("--workspace-label")
-    write_receipt.add_argument("--data-controls-checked-at", help="Время проверки Data Controls в ISO 8601 с часовым поясом")
+    write_receipt.add_argument("--data-controls-checked-at", help="when you checked Data Controls (ISO 8601 with time zone)")
     write_receipt.add_argument("--status", choices=("approved", "rejected"), required=True)
     write_receipt.add_argument("--recognizable-thumbnails-acknowledged", action="store_true")
     finish_parser = commands.add_parser("finish", help="apply a local soundtrack and optional visual cues to an existing cut")
@@ -150,25 +150,25 @@ def build_parser() -> argparse.ArgumentParser:
     finish_parser.add_argument("--output", type=Path, required=True)
     finish_parser.add_argument("--ffmpeg", default=DEFAULT_FFMPEG)
     finish_parser.add_argument("--ffprobe", default=DEFAULT_FFPROBE)
-    compose_parser = commands.add_parser("compose", help="собрать редактируемый фильм на этом Mac")
-    compose_parser.add_argument("--source", required=True, type=Path, help="папка с видео без вложенных каталогов")
-    compose_parser.add_argument("--work", required=True, type=Path, help="новая папка для результатов вне исходников")
+    compose_parser = commands.add_parser("compose", help="create a movie and an editable OpenShot project locally")
+    compose_parser.add_argument("--source", required=True, type=Path, help="folder of videos (subfolders are ignored)")
+    compose_parser.add_argument("--work", required=True, type=Path, help="new output folder separate from the source folder")
     compose_parser.add_argument(
-        "--duration-seconds", required=True, type=_duration_seconds, help="целое число секунд от 60 до 300"
+        "--duration-seconds", required=True, type=_duration_seconds, help="movie length in whole seconds from 60 to 300"
     )
-    compose_parser.add_argument("--description", help="локальная заметка к проекту, не влияет на отбор сцен")
-    compose_parser.add_argument("--analysis-brief", help="текст, разрешённый только для анализа миниатюр")
-    compose_parser.add_argument("--review-mode", choices=("none", "codex"), default="none", help="режим приватного отбора")
-    compose_parser.add_argument("--review-codex-home", type=Path, help="изолированный CODEX_HOME для review")
-    compose_parser.add_argument("--review-approval", type=Path, help="проверенная локальная квитанция review")
-    compose_parser.add_argument("--outfit", action="append", default=[], metavar="LABEL=DESCRIPTION", help="локальное описание одежды; не отправляется в review")
-    compose_parser.add_argument("--outfit-sample", action="append", default=[], metavar="LABEL=/absolute/sample.jpg:x,y,width,height", help="локальный образец с обязательным normalized box")
-    compose_parser.add_argument("--outfit-day", action="append", default=[], metavar="DAY:LABEL=DESCRIPTION", help="описание одежды для YYYY-MM-DD или точного имени исходного файла")
+    compose_parser.add_argument("--description", help="local project note that does not affect scene selection")
+    compose_parser.add_argument("--analysis-brief", help="selection instructions that may be shared during thumbnail review")
+    compose_parser.add_argument("--review-mode", choices=("none", "codex"), default="none", help="external thumbnail review (off by default)")
+    compose_parser.add_argument("--review-codex-home", type=Path, help="isolated CODEX_HOME for thumbnail review")
+    compose_parser.add_argument("--review-approval", type=Path, help="local approval receipt for external review")
+    compose_parser.add_argument("--outfit", action="append", default=[], metavar="LABEL=DESCRIPTION", help="local clothing description, never sent for review")
+    compose_parser.add_argument("--outfit-sample", action="append", default=[], metavar="LABEL=/absolute/sample.jpg:x,y,width,height", help="local reference image with a required normalized bounding box")
+    compose_parser.add_argument("--outfit-day", action="append", default=[], metavar="DAY:LABEL=DESCRIPTION", help="clothing description for a date (YYYY-MM-DD) or exact source filename")
     compose_parser.add_argument("--finish", type=Path, help="optional JSON recipe for a separate finished.mp4")
     annotations.add_options(compose_parser)
     soundtrack.add_options(compose_parser)
     for flag, default in (("--openshot", DEFAULT_OPENSHOT), ("--ffmpeg", DEFAULT_FFMPEG), ("--ffprobe", DEFAULT_FFPROBE)):
-        compose_parser.add_argument(flag, default=default, help="абсолютный путь к программе, по умолчанию %(default)s")
+        compose_parser.add_argument(flag, default=default, help="absolute path to the executable (default %(default)s)")
     return parser
 
 
@@ -245,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
         if not preflight.ok:
             for finding in preflight.findings:
                 print(f"Preflight error: {finding.message}", file=sys.stderr)
-                print(f"Исправление: {finding.remediation}", file=sys.stderr)
+                print(f"Fix: {finding.remediation}", file=sys.stderr)
             return EXIT_PREFLIGHT
         try:
             report = compose(
@@ -301,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Soundtrack failed. Your clean movie remains available. {error}", file=sys.stderr)
                 return EXIT_VERIFY
         if report.get("appearance_list_path"):
-            print(f"Локальные появления: {report['appearance_list_path']} "
+            print(f"Local appearance list: {report['appearance_list_path']} "
                   f"(participant_unknown: {report['participant_unknown']})", file=sys.stderr)
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
         return 0

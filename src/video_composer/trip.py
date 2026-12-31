@@ -231,7 +231,7 @@ def execute(root, *, index_only=False, review_home=None, approval=None, review_r
         if summary:
             print(f"Trip job: {root.name}", file=sys.stderr, flush=True)
         else:
-            print("Для продолжения выполните " + command, file=sys.stderr, flush=True)
+            print("To resume, run " + command, file=sys.stderr, flush=True)
 
         def record(status, *, interim=False, **extra):
             elapsed = round(time.monotonic() - begin, 3)
@@ -572,5 +572,5 @@ def main(argv=None):
             else:
                 print("Trip failed. Check scripts/doctor and the local run-report.json if present.", file=sys.stderr)
             return 1
-        print(f"Обработка остановлена. {exc}", file=sys.stderr)
+        print(f"Trip failed. {exc}", file=sys.stderr)
         return 1

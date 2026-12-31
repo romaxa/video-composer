@@ -1,12 +1,12 @@
-# Обработка поездки и правки в OpenShot
+# Trip jobs and OpenShot edits
 
-Запустите минутную сборку из корня проекта. В примерах замените `$HOME/Movies/trip-clips` на путь к папке с вашими записями. Если вы уже создали папку или ссылку `~/Movies/video-composer/current-source`, параметр `--source` можно опустить. Задание сохраняет путь к исходной папке, даже если позднее ссылка будет вести в другое место.
+Run this one-minute cut from the project root. Replace `$HOME/Movies/trip-clips` with the folder containing your recordings. If you have a folder or symbolic link at `~/Movies/video-composer/current-source`, you can omit `--source`. The job saves the resolved folder path so you can point the link elsewhere later.
 
 ```sh
 scripts/trip --source "$HOME/Movies/trip-clips" --seconds 60
 ```
 
-Команда подберёт свободную папку `trip-001`, `trip-002` и так далее, напечатает точную команду продолжения и после успешной проверки покажет команды открытия. При первом запуске это может выглядеть так
+The command picks the next available folder, such as `trip-001` or `trip-002`, and prints the exact command to resume the job. After verification it prints commands to open the movie and project. A first run might give you these paths.
 
 ```sh
 job=~/Movies/video-composer/trip-001
@@ -14,14 +14,11 @@ open "$job/attempt-001/first-film.mp4"
 open -na "OpenShot Video Editor" --args "$job/attempt-001/first-film.osp"
 ```
 
-## Индекс и восстановление
+## Index and resume a trip
 
-Если важный эпизод уже найден, укажите `--keep keep.json` при создании задания.
-Монтаж сохранит эпизод целиком на обычной скорости и распределит оставшееся
-время по архиву. Решение входит в сохранённые настройки. Для проверки
-движения за границами выбранных отрезков есть [локальная проверка](action-review.md).
+If you already know which moments to keep, add `--keep keep.json` when creating a general local job. The cut preserves each marked interval at normal speed and spreads the remaining time across the archive. The job saves your choices. See [Keep the whole action](action-review.md) for the file format and a local check for motion beyond the chosen clips.
 
-Чтобы сначала собрать индекс без экспорта, укажите новую папку. Каждый следующий запуск использует её через `--resume`. Длительность от 60 до 300 секунд задаётся один раз. Параметр `--setup-seconds` предназначен для самостоятельно измеренного времени постановки задачи. Без него время остаётся неизвестным.
+To build the index before exporting, choose a new folder with `--work`. Use that same folder with `--resume` on subsequent runs. Set the duration once, between 60 and 300 seconds. If you timed how long it took to set up the job, use `--setup-seconds` to record it. Otherwise the setup time remains unknown.
 
 ```sh
 job=~/Movies/video-composer/ski-trial
@@ -30,20 +27,28 @@ scripts/trip --resume "$job"
 open "$job/run-report.json"
 ```
 
-* Индексатор обходит вложенные папки и различает полные пути. При первом запуске он читает целиком каждое видео поддерживаемого формата, которое прошло проверку `ffprobe`. По контрольной сумме SHA-256 он оставляет один экземпляр каждого точного дубликата. В `index.json` можно посмотреть причины пропуска файлов, скрытых папок и символических ссылок.
-* Пауза больше семи дней разделяет группы записей. Файлы без даты образуют отдельную группу. По умолчанию используется самая длинная группа с учётом защищённых моментов. Для другой группы укажите, например, `--group 2`, для всех групп — `--group all`. Даты в исходниках сохраняются.
-* При обычном локальном монтаже программа ищет замену слишком тёмным, неподвижным, размытым и дрожащим отрезкам. Параметр `--selection time` отключает эту проверку. Для фотографий JPEG добавьте `--photos still` или `--photos motion`. Сохраните папку `photos/` рядом с проектом.
-* Если в результате продолжения указано поле `edit`, открывайте `film.mp4` и `film.osp` в папке этой проверенной правки. Исходный проект сохраняется отдельно.
-* Для отбора по одежде добавьте при создании задания `--outfit 'A=blue jacket' --analysis-brief 'только A'`. Дополнительные параметры и ограничения приведены в [описании локального отбора](local-selection.md).
-* `run-report.json` содержит статус, время, статистику повторного использования и команду продолжения. В `index.json` записаны пути и характеристики файлов. Считайте всю рабочую папку личными данными.
-* После успешного экспорта `verified-export.json` указывает на последнюю проверенную попытку. Повторная индексация и прерывание сохраняют этот указатель. Если исходники и настройки совпадают, перед повторным использованием проверяются и проект, и фильм. Если вы изменили один из них, продолжение остановится. Сохраните ручные правки и создайте отдельное задание для нового автоматического монтажа.
-* После прерывания повторите напечатанную команду. Проверка неизменности учитывает устройство, номер файла, размер и времена изменения. Для каждого выбранного исходника содержимое повторно сверяется с индексом. Завершённые фрагменты Vision сохраняются по 120 секунд. При включённом отдельно внешнем анализе сохраняются только успешно проверенные ответы на пакеты. Сбой внутри пакета потребует повторить этот пакет.
-* Индекс и результаты анализа переживают неудачный экспорт. Для новой попытки OpenShot создаётся отдельная папка. Видеокодирование начинается заново. Незавершённый файл остаётся в прежней папке. Успешная неизменённая пара проходит проверку и используется повторно.
-* По умолчанию внешний анализ отключён (`--review-mode none`). Для отправки миниатюр в Codex требуется отдельное разрешение. При продолжении такого задания для экспорта снова укажите `--review-codex-home` и `--review-approval`.
+### Choose the footage
 
-## Адресные правки
+- **Indexing.** The scanner searches subfolders and distinguishes files by full path. On the first run it reads the full contents of every supported video that passes `ffprobe`. It compares SHA-256 hashes to keep one copy of each exact duplicate. See `index.json` for reasons it skipped files, hidden folders and symbolic links.
+- **Dates.** A gap of more than seven days starts a new group. Undated files form their own group. By default, the planner uses the group with the most footage. If you protect moments with `--keep`, it uses only the groups containing those moments. Use `--group 2` to choose a particular group or `--group all` to include every group. Your selection must include all protected moments. The original timestamps stay intact.
+- **Picture quality and photos.** A general local cut looks for alternatives to dark, frozen, blurry or shaky shots. Use `--selection time` to skip this check. To include JPEGs, add `--photos still` or `--photos motion`. Keep the `photos/` folder beside the project.
+- **Clothing.** To filter by outfit, start a job with `--outfit 'A=blue jacket' --analysis-brief 'only A'`. Outfit filters and external review cannot be combined with `--keep`, `--group`, `--photos` or `--selection`. See [Select clips by outfit](local-selection.md) for options and limitations.
 
-Сохраните проект в OpenShot перед запросом в чате. Например, можно попросить «В текущем сохранённом фильме сократи вторую сцену до пяти секунд и оставь громкость первой». Для этого агент читает проект заново и подставляет полученную ревизию. Эквивалент в терминале для первой версии фильма
+### Recover a job and open the latest cut
+
+Keep the entire job folder private. The file `run-report.json` records status, timing, reuse statistics and the resume command. The index in `index.json` includes source paths and file details.
+
+- After a successful export, `verified-export.json` points to the last verified attempt. Reindexing or interrupting a run preserves this pointer. If the inputs and settings match, resume checks both the project and the movie before reusing them. If you changed either file, resume stops. Keep your manual edits and start a separate job for a new automatic cut.
+- If the resume result includes an `edit` field, open `film.mp4` and `film.osp` in that verified edit's folder. The original project stays separate.
+- After an interruption, repeat the printed resume command. The tool checks the device, file ID, size and modification and change times. It also compares the contents of each selected source against the index. It saves completed Apple Vision outfit analysis in 120-second chunks. For optional external review it saves only validated batch responses. An interrupted batch must run again.
+- If export fails, the index and analysis survive. Each new OpenShot attempt gets a separate folder and starts encoding from the beginning. The unfinished file stays in the earlier folder. Resume can reuse a verified project and movie if both are unchanged.
+- External review is off by default (`--review-mode none`). Sending thumbnails to Codex requires separate approval. When resuming such a job for export, supply `--review-codex-home` and `--review-approval` again.
+
+## Edit a saved project
+
+Save your project in OpenShot before requesting an edit in chat. For example, ask “In the current saved film, shorten scene 2 to five seconds and keep the volume of scene 1 unchanged.” The agent reads the project again and uses that exact revision.
+
+To make the same edit in Terminal, check that scene 2 lasts longer than five seconds. Use the path of your latest saved project. This example uses the first version of the film.
 
 ```sh
 project="$job/attempt-001/first-film.osp"
@@ -52,21 +57,21 @@ revision=$(scripts/edit-film inspect "$project" | python3 -c 'import json,sys; p
 scripts/edit-film shorten "$project" --scene 2 --frames 150 --revision "$revision"
 ```
 
-Номера сцен начинаются с 1. Для `shorten` задаётся новая длина в кадрах на шкале 30 кадров в секунду. `remove` удаляет сцену и сдвигает последующие клипы. `replace` меняет указанную сцену, `insert` вставляет после неё. Для вставки в начало укажите 0. Последние две операции требуют `--index "$job/index.json"` и `--query`. Поиск можно проверить отдельно
+Scene numbers start at 1. For `shorten`, specify the new length in frames at 30 fps. The `remove` command deletes a scene and shifts later clips to close the gap. Use `replace` to change a scene or `insert` to add a clip after it. Use scene 0 to insert at the beginning. Both `replace` and `insert` require `--index "$job/index.json"` and `--query`. Check the matches before applying the edit.
 
 ```sh
 scripts/edit-film find --index "$job/index.json" --query 'mountain'
 ```
 
-Поиск учитывает слова из относительного пути к исходнику, локальные метки участников, действия и уже имеющиеся теги анализа. Для изменения выбирается первый достаточно длинный свободный интервал в порядке выдачи. Пустой ответ означает отсутствие подтверждённого материала по этим словам. Содержимое ещё не размеченного видео по тексту не угадывается.
+The search checks words in relative source paths, local participant labels, actions and existing analysis tags. The edit uses the first unused interval in the results that is long enough. An empty result means there is no confirmed match for those words. Search cannot infer what appears in unlabeled footage.
 
-Новая пара `film.osp` и `film.mp4` сохраняется в `edit-001`, `edit-002` и т. д. В `changes.json` записаны старый и новый монтаж и применённые операции. Открывайте только версии с проверенным `report.json`. Для дальнейших правок указывайте новый проект.
+Each edit saves a new `film.osp` and `film.mp4` in `edit-001`, `edit-002` or a later folder. The file `changes.json` records the cuts before and after the edit and the operations applied. Open only versions that passed verification in `report.json`. Use the new project for further edits.
 
-Поддерживается непрерывная линейная дорожка при 30 кадрах в секунду. Несколько дорожек с клипами, переходы, наложения, пропуски, изменение скорости, неполная выдача OpenShot и конфликт ревизии останавливают автоматическую правку. Проверка сравнивает свойства оставшихся клипов, включая эффекты и громкость. При намеренном полном отключении исходного звука строгая проверка звука может отклонить экспорт.
+Scripted edits support a single continuous track at 30 fps. They stop if the timeline has clips on multiple tracks, transitions, overlaps, gaps or speed changes. Incomplete OpenShot output or a revision conflict also stops the edit. Verification compares the retained clips' properties, including effects and volume. If you intentionally mute all source audio, the strict audio check may reject the export.
 
-## Проверка на реальной поездке
+## Evaluate a real trip
 
-Для пилота отдельно запишите время подготовки и факт просмотра всего архива. Начало и конец фрагментов определяются по кадрам исходника на шкале 30 кадров в секунду с нуля. Укажите абсолютные пути из `index.json`. Пример формата файла ответов для поездки с двумя метками
+Record setup time and whether you reviewed the entire archive. Use the original video's timeline at 30 fps, counting from frame zero. Copy absolute source paths from `index.json`. For a trip with two participant labels, save observations like these in `$job/observations.json`.
 
 ```json
 {
@@ -83,8 +88,8 @@ scripts/check-pilot "$job" "$job/observations.json"
 open "$job/pilot-report.json"
 ```
 
-Заполняйте ответы независимо от предсказаний. При наличии образцов проверка требует их происхождение и исключает все видео, служившие образцами. По каждому участнику и типу случая считаются верные обнаружения, ложные обнаружения и пропуски на размеченных кадрах. Неопределённые кадры учитываются отдельно. Для поездки без меток достаточно указать только факт просмотра архива. Синтетические проверки не подтверждают точность на личных записях.
+Record observations independently of the predictions. If you used reference images, the check requires their source information and excludes every video used for a reference. For each participant and type of case, the report counts correct detections, false positives and missed appearances on the frames you labeled. It counts uncertain frames separately. For a trip without outfit labels, supply only `reviewed_entire_archive`. Synthetic tests cannot establish accuracy on your personal footage.
 
-## Отбор с локальной моделью
+## Select clips with a local model
 
-Режим `--selection vision` включается явно. [Настройка, ограничения, повторный запуск и сравнение](vision.md) описаны отдельно. При выборе другого компьютера в локальной сети сначала подготовьте набор миниатюр и подтвердите его для конкретного задания.
+Opt in with `--selection vision`. See the [vision guide](vision.md) for setup, limitations, reruns and comparisons. To use a different computer on your local network, first prepare the thumbnails and approve that specific set for the job.

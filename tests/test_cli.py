@@ -123,6 +123,22 @@ class CliContractTest(unittest.TestCase):
         for tool in ("openshot", "ffmpeg", "ffprobe"):
             self.assertIn(f'--{tool} "{getattr(cli, "DEFAULT_" + tool.upper())}"', help_text)
 
+    def test_default_help_and_progress_are_in_english(self) -> None:
+        for args, text in (
+            (["compose"], "external thumbnail review (off by default)"),
+            (["review-approval", "write"], "when you checked Data Controls"),
+        ):
+            with self.subTest(args=args), contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, cli.main([*args, "--help"]))
+                self.assertIn(text, " ".join(out.getvalue().split()))
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            for stage in ("preparing", "project_saved", "exporting", "verifying", "verified"):
+                cli._show_progress(stage)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(5, len(lines))
+        self.assertNotRegex(err.getvalue(), r"[\u0400-\u04ff]")
+        self.assertIn("Verification passed", lines[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

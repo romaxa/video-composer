@@ -67,8 +67,8 @@ class DurationBoundaryTest(unittest.TestCase):
             )
             elapsed = time.monotonic() - started
             self.assertEqual(0, completed.returncode, completed.stderr)
-            self.assertIn("экспорт MP4", completed.stderr)
-            self.assertIn("Проверка пройдена", completed.stderr)
+            self.assertIn("exporting the MP4", completed.stderr)
+            self.assertIn("Verification passed", completed.stderr)
             self.assertEqual(description, json.loads((work / "job.json").read_text())["description"])
             report = json.loads(completed.stdout)
             cut_list = json.loads((work / "cut-list.json").read_text(encoding="utf-8"))

@@ -23,7 +23,7 @@ class PrivateReviewCliContractTest(unittest.TestCase):
         help_text = parser.format_help()
         self.assertIn("--analysis-brief", help_text)
         self.assertIn("--review-mode", help_text)
-        self.assertIn("локальная заметка", help_text)
+        self.assertIn("--description stores a local note that is never sent for review", help_text)
         parsed = parser.parse_args(
             [
                 "compose",

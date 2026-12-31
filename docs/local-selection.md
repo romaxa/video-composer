@@ -1,13 +1,13 @@
-# Локальный отбор видео
+# Select clips by outfit
 
-Чтобы собрать минутный ролик, замените `$HOME/Movies/trip-clips` на путь к папке с вашими записями и укажите псевдоним участника и цвет одежды. Кавычки нужны вокруг описания из нескольких слов.
+To make a one-minute film featuring someone in a blue jacket, replace `$HOME/Movies/trip-clips` with your source folder. Choose a short label for the person and describe their clothing. Quote descriptions that contain spaces. Outfit matching uses Apple Vision and requires Swift and the macOS SDK.
 
 ```sh
 scripts/compose "$HOME/Movies/trip-clips" 60 ski-day \
-  --outfit 'A=blue jacket' --analysis-brief 'только A'
+  --outfit 'A=blue jacket' --analysis-brief 'only A'
 ```
 
-Результат появится в новой папке. Если имя занято, команда подберёт свободный номер и напечатает команды открытия. Для первого запуска с таким именем подойдут
+The command creates a new folder, adding a number if the name is taken. Use the opening commands it prints. On the first run with this name, you can use these commands.
 
 ```sh
 open ~/Movies/video-composer/ski-day/first-film.mp4
@@ -15,35 +15,45 @@ open -na "OpenShot Video Editor" --args ~/Movies/video-composer/ski-day/first-fi
 open ~/Movies/video-composer/ski-day
 ```
 
-Режим по умолчанию работает без отправки изображений. Без параметров одежды и внешнего анализа базовый монтаж заполняет заданное время по порядку файлов. Один только текст темы не включает распознавание событий. Передача `--description` сохраняет личную заметку локально.
+By default, images stay on your computer. Without outfit filters or external review, `scripts/compose` takes clips in filename order until it reaches the requested duration. A brief alone does not enable event recognition. Use `--description` to save a private note locally.
 
-## Одежда и участники
+## Describe people and clothing
 
-* `--outfit 'A=синяя куртка'` задаёт комплект на всю поездку. Для второго участника добавьте `--outfit 'B=red jacket'`.
-* `--outfit-day '2000-01-02:A=green jacket'` меняет комплект на известный по метаданным день. При отсутствии даты вместо неё можно задать точное имя файла.
-* `--outfit-sample "A=$HOME/Movies/video-composer/ref.jpg:0.1,0.2,0.3,0.4"` выделяет человека на образце. Числа задают левую и верхнюю координаты, ширину и высоту в долях кадра от верхнего левого угла.
-* `--analysis-brief 'только A'` требует вероятного совпадения. `больше A` меняет приоритет. `A и B вместе` требует одновременного наблюдения двух разных фигур.
-* Анализатор проверяет серию из трёх соседних кадров раз в две секунды. Он может пропустить короткое появление. Границы присутствия между пробами приблизительные. При сходной одежде или пересечении фигур возможны ошибки. Неуверенные совпадения получают метку `participant_unknown`. Пороги пока экспериментальные.
+- `--outfit 'A=blue jacket'` sets the outfit for the entire trip. Add `--outfit 'B=red jacket'` for another person.
+- `--outfit-day '2000-01-02:A=green jacket'` overrides the outfit for a date in the video metadata. If the date is missing, use the exact source filename in place of the date.
+- `--outfit-sample "A=$HOME/Movies/video-composer/ref.jpg:0.1,0.2,0.3,0.4"` marks a person in a reference image. The four numbers give the left edge, top edge, width and height of the box as fractions of the frame, measured from the upper left.
+- `--analysis-brief 'only A'` requires a likely match for A. Use `more A` to prefer those clips or `A and B together` to require two distinct people in view at the same time. The brief accepts English and Russian.
 
-Чтобы исключить образец из анализа, положите рядом с ним файл `ref.jpg.json` с происхождением кадра. Для внешнего анализа такой файл обязателен. Путь должен указывать на реальный файл из каталога. Номер отсчитывается с нуля по шкале 30 кадров в секунду. Программа исключает указанные кадры и по одному соседнему с каждой стороны. При локальной обработке временные JPEG могут появиться на диске до фильтрации. Программа отбирает кадры перед анализом в Vision. Для внешнего анализа исключения применяются до создания миниатюр для отправки.
+The detector checks three consecutive frames every two seconds. It can miss brief appearances and can only estimate when someone enters or leaves between samples. Similar clothing or people crossing paths can cause mistakes. Uncertain matches get the label `participant_unknown`. The thresholds are experimental. Clothing alone cannot establish identity.
+
+### Exclude reference frames
+
+To exclude the reference frame from analysis, put a file named `ref.jpg.json` next to `ref.jpg`. **External review requires this file for each reference image.** Use the absolute path of an actual video in the source catalog. Count frames from zero on a 30 fps timeline.
 
 ```json
 {"schema_version":1,"source_path":"/absolute/trip/clip.mp4","source_frame":300,"adjacent_frames":[298,302]}
 ```
 
-## Проверка результата
+The tool excludes each listed frame plus one frame on either side. During local processing, temporary JPEGs can reach disk before filtering, but Apple Vision only analyzes the remaining frames. For external review, the tool applies exclusions before creating thumbnails to send.
 
-В `appearance-list.json` перечислены вероятные появления и неопределённые случаи. У пропущенных эпизодов номер сцены пустой. В `selection-trace.json` есть причины выбора, точный путь и границы каждой сцены. Конечный кадр не включается. `cut-list.json` связывает сцены с файлами. В `report.json` записаны результаты проверки проекта и фильма.
+## Check the result
 
-При нехватке подходящих кадров в `job.json` появятся `insufficient_allowed_material` и количество недостающих кадров. `no_matches` означает, что разрешённых сцен нет. Оба состояния останавливают сборку без повторов.
+- `appearance-list.json` lists likely appearances and uncertain matches. An empty scene number means the cut omitted that appearance.
+- `selection-trace.json` records the reason for each choice, the full source path and the frame range. The end frame is exclusive.
+- `cut-list.json` maps scenes to source files.
+- `report.json` records the project and movie verification results.
 
-## Внешний анализ
+If the available footage falls short, `job.json` reports `insufficient_allowed_material` and the number of missing frames. The status `no_matches` means no scene passed the filters. In both cases the cut stops without repeating footage.
 
-По умолчанию внешний анализ отключён. В этой версии отправку миниатюр во внешний сервис и качество ответов модели не проверяли. При явном выборе `--review-mode codex` потребуется отдельное разрешение с проверкой настроек учётной записи, версии CLI и профиля изоляции. Отказ или ошибка дают `review_failed`.
+## External review
 
-Для анализа используются только слова из ограниченного словаря темы и заново созданные JPEG с относительным временем. Остальной текст и метки людей обрабатываются локально. На миниатюрах всё равно могут быть узнаваемы люди и места. В локальном каталоге `review-audit` хранятся состав пакетов и параметры проверки. Обычная сборка не запускает второе сравнение. `quality-report.json` создаётся в парном тесте на синтетических данных.
+External review is off by default. This preview has not been tested for live thumbnail delivery or the quality of a live model's responses. Enabling `--review-mode codex` requires separate approval covering the account settings, CLI version and isolation profile. A rejection or failure produces `review_failed`.
 
-Повторить проверку без личных записей и запросов к модели можно командами
+Review sends freshly generated JPEGs, relative times and a brief filtered to a limited vocabulary. Use neutral labels such as A and B. A label that doubles as a topic word, such as `family`, can appear in the filtered brief. **People and places may still be recognizable in the thumbnails.**
+
+The local `review-audit` folder records the filtered brief, thumbnail manifest and review settings. It does not retain the JPEGs. A normal cut runs no second pass for comparison. The paired test on synthetic data produces `quality-report.json`.
+
+Run the following checks without personal recordings or live model requests. The second command uses the installed OpenShot and FFmpeg tools.
 
 ```sh
 PYTHONPATH=src python3 -B -m unittest tests.test_phase2_cli -v

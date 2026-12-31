@@ -24,8 +24,9 @@ from .model import FPS, Source
 
 
 DISCLOSURE = (
-    "Внешний анализ отправит заново созданные миниатюры без метаданных; "
-    "на них всё равно могут быть узнаваемые люди и места."
+    "External review will send a filtered brief and newly generated thumbnails to Codex. "
+    "The thumbnails omit the original recording's metadata. "
+    "People and places in the images may still be recognizable."
 )
 REQUIRED_CODEX_OPTIONS = frozenset(
     {

@@ -362,5 +362,5 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0
     except (OSError, KeyError, TypeError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        print("Правка остановлена. " + str(exc), file=sys.stderr)
+        print(f"Edit failed. {exc}", file=sys.stderr)
         return 1

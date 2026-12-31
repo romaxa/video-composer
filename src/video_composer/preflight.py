@@ -78,7 +78,8 @@ def _nearest_existing_parent(path: Path) -> Path:
 def _tool_finding(label: str, flag: str, path: Path, default: str, detail: str) -> PreflightFinding:
     return PreflightFinding(
         f"{label} is unavailable at {path}: {detail}",
-        f"Используйте {flag} с абсолютным исполняемым файлом; default: {default}",
+        f"Set VC_{label.upper()} to the absolute path of the executable. "
+        f"The Python CLI also accepts {flag}. The current default is {default}",
     )
 
 
@@ -146,7 +147,7 @@ def output_conflict(work: Path) -> PreflightFinding | None:
         if os.path.lexists(work / name):
             return PreflightFinding(
                 f"Output already exists at {work / name}.",
-                "Выберите новую папку --work, чтобы сохранить предыдущий результат.",
+                "Choose a new output name or a fresh --work folder to keep the previous output.",
             )
     return None
 
@@ -169,7 +170,7 @@ def run_preflight(
         findings.append(
             PreflightFinding(
                 f"source directory is missing or unreadable: {source}",
-                f"Исправьте --source и укажите существующую читаемую папку, например --source {source}",
+                "Choose an existing source folder you can read.",
             )
         )
 
@@ -177,7 +178,7 @@ def run_preflight(
         findings.append(
             PreflightFinding(
                 f"work directory must be disjoint from source directory: source={source}, work={work}",
-                "Исправьте --work и укажите отдельную папку вне --source.",
+                "Choose separate source and output folders. Neither can contain the other.",
             )
         )
 
@@ -190,7 +191,7 @@ def run_preflight(
         findings.append(
             PreflightFinding(
                 f"work parent is unavailable or not writable: {existing_work_parent}",
-                "Исправьте --work: выберите доступную для записи папку или восстановите права доступа.",
+                "Restore write access to the output folder or use --work with a writable location in the Python CLI.",
             )
         )
 

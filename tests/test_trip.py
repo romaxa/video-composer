@@ -49,12 +49,13 @@ class TripTest(unittest.TestCase):
         with (
             patch.object(pipeline, "_probe_video", side_effect=fake_probe) as probe,
             contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as err,
         ):
             self.assertEqual(
                 trip.main(["--source", str(self.src), "--work", str(self.work), "--index-only"]), 0
             )
             self.assertEqual(4, probe.call_count)
+            self.assertIn("To resume, run scripts/trip --resume", err.getvalue())
             first = read(self.work / "index.json")
             self.assertEqual(
                 [r["path"] for r in first["files"] if r["status"] == "indexed"],

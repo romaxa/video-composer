@@ -126,5 +126,5 @@ def main(argv=None):
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
     except (OSError, KeyError, ValueError, TypeError, RuntimeError) as exc:
-        print(f"Проверка остановлена. {exc}", file=sys.stderr)
+        print(f"Pilot check failed. {exc}", file=sys.stderr)
         return 1
