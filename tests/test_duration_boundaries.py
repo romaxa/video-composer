@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -77,6 +78,22 @@ class DurationBoundaryTest(unittest.TestCase):
             self.assertEqual(expected_frames, report["actual_frames"])
             self.assertTrue(Path(report["osp_path"]).is_absolute() and Path(report["osp_path"]).is_file())
             self.assertTrue(Path(report["mp4_path"]).is_absolute() and Path(report["mp4_path"]).is_file())
+            probe = subprocess.run([
+                FFPROBE, "-v", "error", "-select_streams", "V:0", "-show_frames",
+                "-show_entries", "stream=time_base:frame=best_effort_timestamp,duration,pkt_duration",
+                "-of", "json", report["mp4_path"],
+            ], check=True, capture_output=True, text=True, timeout=180)
+            self.assertFalse(probe.stderr.strip(), probe.stderr)
+            clock = json.loads(probe.stdout)
+            tick = Fraction(clock["streams"][0]["time_base"])
+            frames = clock["frames"]
+            times = [int(row["best_effort_timestamp"]) * tick for row in frames]
+            self.assertEqual(expected_frames, len(times))
+            self.assertEqual(0, times[0])
+            for index, (a, b) in enumerate(zip(times, times[1:])):
+                self.assertEqual(Fraction(1, 30), b - a, index)
+            duration = int(frames[-1].get("duration", frames[-1].get("pkt_duration"))) * tick
+            self.assertEqual(seconds, times[-1] + duration)
             self.assertTrue(str(Path(report["osp_path"])).startswith(str(work.resolve())))
             self.assertTrue(str(Path(report["mp4_path"])).startswith(str(work.resolve())))
             self.assertGreaterEqual(report["verified_at_ns"], max(Path(report["osp_path"]).stat().st_mtime_ns, Path(report["mp4_path"]).stat().st_mtime_ns))

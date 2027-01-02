@@ -5,6 +5,8 @@ import json
 import os
 import re
 import runpy
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -155,6 +157,63 @@ class ReleaseTests(unittest.TestCase):
                     for target in re.findall(r"\]\(([^)#]+)", text):
                         if "://" not in target:
                             self.assertIn((Path(name).parent / target).as_posix(), names)
+
+    def test_trip_recovery_package(self):
+        with patch.object(sys, "path", sys.path.copy()), patch.object(sys, "dont_write_bytecode", True):
+            package = runpy.run_path(str(ROOT / "scripts" / "package-release"))
+        with tempfile.TemporaryDirectory(prefix="trip-") as folder:
+            root = Path(folder).resolve()
+            release = root / package["NAME"]
+            with zipfile.ZipFile(io.BytesIO(package["build"](ROOT))) as bundle:
+                manifest = (ROOT / "release-files.txt").read_text().splitlines()
+                self.assertEqual(manifest, sorted(set(manifest)))
+                self.assertCountEqual(bundle.namelist(), [f"{release.name}/{name}" for name in
+                                                           [*manifest, "AGENTS.md"]])
+                self.assertIn("src/video_composer/recovery.py", manifest)
+                self.assertFalse(any(name.endswith((".json", ".mp4", ".mov", ".osp")) for name in manifest))
+                bundle.extractall(root)
+                mode = bundle.getinfo(f"{release.name}/scripts/trip").external_attr >> 16
+                (release / "scripts/trip").chmod(mode & 0o777)
+
+            # A deterministic ffprobe stand-in keeps this package check independent of native tools.
+            probe = root / "probe"
+            probe.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "-version" ]; then echo fixture; exit 0; fi\n'
+                """echo '{"streams":[{"codec_type":"video","duration":"65"}]}'\n"""
+            )
+            probe.chmod(0o700)
+            source, job = root / "clips", root / "job"
+            clip = source / "day-1/clip.mov"
+            clip.parent.mkdir(parents=True)
+            clip.write_bytes(b"synthetic clip")
+            env = dict(HOME=str(root), PATH=os.defpath, VC_FFPROBE=str(probe))
+            for reused, args in enumerate((["--source", str(source), "--work", str(job)],
+                                           ["--resume", str(job)])):
+                result = subprocess.run(["scripts/trip", *args, "--index-only"], cwd=release, env=env,
+                                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads((job / "run-report.json").read_text())
+                self.assertEqual(json.loads(result.stdout), report)
+                self.assertEqual(report["status"], "indexed")
+                self.assertEqual(shlex.split(report["resume"]), ["scripts/trip", "--resume", str(job)])
+                self.assertEqual(report["processing"]["indexed"], [str(clip)])
+                self.assertEqual(report["counts"]["probes_reused"], reused)
+            self.assertEqual(list(root.rglob("trip.json")), [job / "trip.json"])
+            self.assertFalse(list(job.glob("attempt-*")))
+
+            instructions = {
+                "trip-jobs": ("scripts/trip --resume", "300 seconds", "archive_unavailable",
+                              "codex_usage_limit", "pending-cut.json", "export-state.json",
+                              "export_unconfirmed", "job_id", "missing_frames", "--summary"),
+                "vision": ("vision_unavailable", "300 seconds", "--vision-approval",
+                           "budget_exhausted", "--vision-reuse"),
+                "development": ("VC_NATIVE=1", "VC_LARGE=1", "test_large_unattended_export"),
+            }
+            for guide, terms in instructions.items():
+                text = (release / "docs" / f"{guide}.md").read_text()
+                for term in terms:
+                    self.assertTrue(term in text, f"Missing {term} in {guide}.md")
 
     def test_manifest_rejects_links_and_non_source_material(self):
         package = runpy.run_path(str(ROOT / "scripts" / "package-release"))

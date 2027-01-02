@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from video_composer import cli, pipeline, review
 from video_composer.outfits import LocalObservation
 from video_composer.model import Source
+from video_composer.verify import hash_file
 from video_composer.sampling import AnnotatedEvent, LocalEventCue
 
 THEME = "больше семьи и гор, убрать дорогу и повторы"
@@ -200,12 +201,17 @@ def invoke(case, work, tools, *, scenario="ok", brief=THEME, native=False):
         adapter = None
         if not native or scenario != "ok":
             adapter = mock(pipeline, "OpenShotCLI")
-            adapter.return_value.create_project.side_effect = lambda rows, path: path.write_bytes(b"project")
+
+            def save(rows, path):
+                path.write_bytes(b"project")
+                adapter.return_value._saved_sha256 = hash_file(path)
 
             def export(project, path, count):
                 path.write_bytes(b"movie")
+                adapter.return_value._exported_sha256 = hash_file(path)
                 return {}
 
+            adapter.return_value.create_project.side_effect = save
             adapter.return_value.reopen_and_export.side_effect = export
         with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
             code = cli.main(argv)

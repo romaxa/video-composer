@@ -67,8 +67,8 @@ class VisionNative(VisionCase):
         def pixels(folder, frames):
             select = "+".join(f"eq(n,{frame})" for frame in frames)
             raw = subprocess.check_output([DEFAULT_FFMPEG, "-v", "error", "-i", folder/"first-film.mp4",
-                       "-vf", f"select='{select}',scale=5:1", "-vsync", "0", "-pix_fmt", "rgb24",
-                       "-f", "rawvideo", "-"])
+                       "-vf", f"select='{select}',scale=5:1", "-fps_mode", "passthrough",
+                       "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
             self.assertEqual(len(raw), 15*len(frames))
             return [raw[i:i+15] for i in range(0, len(raw), 15)]
 

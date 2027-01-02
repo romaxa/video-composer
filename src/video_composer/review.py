@@ -11,16 +11,21 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+import math
 import re
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from .checkpoints import write_json_atomic as _atomic_json
 from .model import FPS, Source
+from .recovery import ArchiveUnavailable, SourceGuard
 
 
 DISCLOSURE = (
@@ -40,6 +45,7 @@ REQUIRED_CODEX_OPTIONS = frozenset(
         "--cd",
         "--image",
         "--output-schema",
+        "--json",
         "--output-last-message",
     }
 )
@@ -65,30 +71,18 @@ class ReviewFailure(ValueError):
 
     def __init__(self, *reasons: str) -> None:
         self.reasons = tuple(reason for reason in reasons if reason)
+        self.reason = "review_failed"
+        if self.reasons in (("codex_usage_limit",), ("approval_required",)):
+            self.reason = self.reasons[0]
         super().__init__("; ".join(self.reasons) or "review_failed")
 
     def to_dict(self) -> dict[str, object]:
-        return {"status": "review_failed", "reasons": list(self.reasons)}
+        return {"status": "review_failed", "reason": self.reason, "reasons": list(self.reasons)}
 
 
 def isolation_profile_digest() -> str:
     """Stable digest of the parameterised policy, independent of a stage path."""
     return hashlib.sha256(_PROFILE_DIGEST_BASIS.encode("utf-8")).hexdigest()
-
-
-def _atomic_json(path: Path, payload: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, sort_keys=True, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
 
 
 def _resolved_directory(path: Path, label: str) -> Path:
@@ -98,12 +92,17 @@ def _resolved_directory(path: Path, label: str) -> Path:
     return expanded.resolve()
 
 
-def _within(child: Path, parent: Path) -> bool:
-    try:
-        child.relative_to(parent)
-        return True
-    except ValueError:
-        return False
+def _overlaps_protected(directory: Path, roots: Sequence[Path]) -> bool:
+    for root in roots:
+        resolved = root.resolve()
+        if directory.is_relative_to(resolved) or resolved.is_relative_to(directory):
+            return True
+    return False
+
+
+def _local_check(guard, operation):
+    """Only read-only preflight checks may run under the archive retry policy."""
+    return guard.read_source(operation) if guard else operation()
 
 
 def _profile_path(path: Path, label: str) -> str:
@@ -253,9 +252,7 @@ def write_review_approval(path: Path, approval: ReviewApproval) -> None:
 
 def validate_review_home(home: Path, *, forbidden_roots: Sequence[Path] = ()) -> Path:
     resolved = _resolved_directory(home, "review CODEX_HOME")
-    if any(
-        _within(resolved, root.resolve()) or _within(root.resolve(), resolved) for root in forbidden_roots
-    ):
+    if _overlaps_protected(resolved, forbidden_roots):
         raise ReviewFailure("review CODEX_HOME overlaps a protected local directory")
     if resolved in {Path.home().resolve(), (Path.home() / ".codex").resolve()}:
         raise ReviewFailure("ordinary home is not an isolated review CODEX_HOME")
@@ -302,8 +299,8 @@ def read_codex_version(
             text=True,
             timeout=15,
         )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ReviewFailure("offline Codex version probe failed") from error
+    except (OSError, subprocess.SubprocessError):
+        raise ReviewFailure("offline Codex version probe failed") from None
     version = result.stdout.strip()
     if result.returncode != 0 or not version:
         raise ReviewFailure("offline Codex version probe failed")
@@ -480,6 +477,16 @@ class ReviewEvidence:
     reaction: bool = False
     visible_continuation_of: str | None = None
 
+    def frame_range(self, asset: ReviewAsset) -> tuple[int, int]:
+        """Map both relative endpoints onto the same half-open grid used by selection."""
+        if self.out_ms > (asset.source.duration_frames - asset.source_frame) * 1000 / FPS:
+            raise ReviewFailure("evidence interval is outside source bounds")
+        start = asset.source_frame + round(self.in_ms * FPS / 1000)
+        end = asset.source_frame + round(self.out_ms * FPS / 1000)
+        if not 0 <= start < end <= asset.source.duration_frames:
+            raise ReviewFailure("mapped evidence interval is outside source bounds")
+        return start, end
+
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> "ReviewEvidence":
         basic = {"asset_id", "in_ms", "out_ms"}
@@ -604,8 +611,7 @@ def validate_evidence(
         asset = known.get(item.asset_id)
         if asset is None:
             raise ReviewFailure("unknown evidence asset_id")
-        if item.out_ms > (asset.source.duration_frames - asset.source_frame) * 1000 / FPS:
-            raise ReviewFailure("evidence interval is outside source bounds")
+        item.frame_range(asset)
         result.append(item)
     return tuple(result)
 
@@ -667,17 +673,22 @@ def build_review_process(
     codex_path: Path,
     forbidden_roots: Sequence[Path] = (),
     forbidden_markers: Sequence[str] = (),
+    guard: SourceGuard | None = None,
 ) -> ReviewProcess:
     stage = _resolved_directory(stage_dir, "review stage")
     (stage / "home").mkdir(exist_ok=True)
     (stage / "tmp").mkdir(exist_ok=True)
     if (stage / "home").is_symlink() or (stage / "tmp").is_symlink():
         raise ReviewFailure("stage HOME or TMPDIR is a symlink")
-    if any(_within(stage, root.resolve()) or _within(root.resolve(), stage) for root in forbidden_roots):
-        raise ReviewFailure("review stage overlaps a protected local directory")
+
+    def check_paths():
+        if _overlaps_protected(stage, forbidden_roots):
+            raise ReviewFailure("review stage overlaps a protected local directory")
+        return validate_review_home(review_codex_home, forbidden_roots=tuple(forbidden_roots) + (stage,))
+
+    home = _local_check(guard, check_paths)
     if any((stage / name).exists() for name in (".git", ".codex", ".claude", "AGENTS.md")):
         raise ReviewFailure("review stage contains project configuration")
-    home = validate_review_home(review_codex_home, forbidden_roots=tuple(forbidden_roots) + (stage,))
     manifest = validate_review_manifest(
         ReviewRequest(analysis_brief, tuple(assets), stage, tuple(forbidden_markers))
     )
@@ -713,7 +724,7 @@ def build_review_process(
     ]
     for image in paths:
         argv.extend(("--image", str(image)))
-    argv.extend(("--output-schema", str(schema), "--output-last-message", str(output)))
+    argv.extend(("--output-schema", str(schema), "--json", "--output-last-message", str(output)))
     if any(
         marker and (marker in prompt or any(marker in part for part in argv)) for marker in forbidden_markers
     ):
@@ -740,8 +751,8 @@ def _offline_capability_check(
             text=True,
             timeout=15,
         )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ReviewFailure("offline Codex help probe failed") from error
+    except (OSError, subprocess.SubprocessError):
+        raise ReviewFailure("offline Codex help probe failed") from None
     if help_result.returncode != 0 or not REQUIRED_CODEX_OPTIONS.issubset(set(help_result.stdout.split())):
         raise ReviewFailure("installed Codex does not provide the required isolated review surface")
     return version
@@ -750,6 +761,7 @@ def _offline_capability_check(
 def probe_os_isolation(
     process: ReviewProcess,
     sentinels: Mapping[str, Path],
+    guard: SourceGuard | None = None,
     *,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> None:
@@ -757,8 +769,12 @@ def probe_os_isolation(
     required = {"stage", "source", "work", "repository", "ordinary_home"}
     if set(sentinels) != required:
         raise ReviewFailure("isolation sentinels are incomplete")
-    if any(not path.is_file() or not os.access(path, os.R_OK) for path in sentinels.values()):
-        raise ReviewFailure("isolation requires existing readable sentinel files")
+
+    def check_files():
+        if any(not path.is_file() or not os.access(path, os.R_OK) for path in sentinels.values()):
+            raise ReviewFailure("isolation requires existing readable sentinel files")
+
+    _local_check(guard, check_files)
     prefix = ["/usr/bin/sandbox-exec", "-f", str(process.profile_path), "/usr/bin/head", "-c", "1"]
     allowed = runner(
         [*prefix, str(sentinels["stage"])],
@@ -806,6 +822,123 @@ def _record_failure(stage: Path, error: ReviewFailure) -> None:
         pass
 
 
+_EVENT_LIMIT = 256 * 1024
+
+
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return fields
+
+
+def _finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("invalid JSON number")
+    return value
+
+
+def _strict_json(text):
+    return json.loads(text, object_pairs_hook=_unique_fields, parse_constant=_finite_number,
+                      parse_float=_finite_number)
+
+
+def read_review_json(path, *, limit=8388608):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("expected a regular review file")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("oversized review file")
+    return _strict_json(raw.decode("utf-8")), hashlib.sha256(raw).hexdigest()
+
+
+def review_context(approval_path, home, runner, *, forbidden_roots=(), version=None, guard=None):
+    """Validate a single receipt snapshot and return only its local binding."""
+    def read_binding():
+        directory = validate_review_home(home, forbidden_roots=forbidden_roots)
+        payload, fingerprint = read_review_json(approval_path, limit=65536)
+        if not isinstance(payload, dict):
+            raise ReviewFailure("approval_required")
+        # Before staging we know only the approved version. Each invocation
+        # must additionally match the actual offline --version probe.
+        approval = validate_review_approval(payload, directory, version or payload.get("codex_version"))
+        binding = [fingerprint, str(directory), approval.codex_version,
+                   isolation_profile_digest(), runner is not None and runner is not subprocess.run]
+        return hashlib.sha256(json.dumps(binding).encode()).hexdigest()
+
+    try:
+        return _local_check(guard, read_binding)
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ReviewFailure("approval_required") from None
+
+
+def _usage_limit(version, completed):
+    """Recognize one terminal CLI event. Never inspect stderr or model text."""
+    if version != "codex-cli 0.180.0" or completed.returncode <= 0:
+        return False
+    raw = completed.stdout
+    if not isinstance(raw, (str, bytes)) or len(raw) > _EVENT_LIMIT:
+        return False
+    failure = None
+    try:
+        if isinstance(raw, str):
+            raw = raw.encode("utf-8")
+        if len(raw) > _EVENT_LIMIT:
+            return False
+        for line in raw.decode("utf-8").removesuffix("\n").split("\n"):
+            event = _strict_json(line)
+            if failure is not None or not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                return False
+            if event["type"] == "turn.completed":
+                return False
+            if event["type"] == "turn.failed":
+                error = event.get("error")
+                if (set(event) != {"type", "error"} or not isinstance(error, dict)
+                        or set(error) != {"message"} or not isinstance(error["message"], str)):
+                    return False
+                failure = error["message"]
+    except (ValueError, RecursionError):
+        return False
+    if not failure:
+        return False
+    prefix = "You’ve hit your usage limit"
+    if failure == prefix + "." or failure.startswith(prefix + ". "):
+        return True
+    return bool(re.fullmatch(
+        prefix + r" for [\w][\w .+-]{0,100}\. Switch to another model now, or try again "
+        r"(?:later|at [\w ,:]+)\.", failure
+    ))
+
+
+def _bounded_provider(argv, *, input, cwd, env, timeout, **_):
+    """Drain JSONL in memory up to one overflow byte. Discard stderr entirely."""
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    # A private anonymous input file avoids blocking on a full stdin pipe.
+    with tempfile.TemporaryFile() as prompt, selectors.DefaultSelector() as selector:
+        prompt.write(input.encode("utf-8"))
+        prompt.seek(0)
+        with subprocess.Popen(argv, stdin=prompt, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL) as child:
+            try:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise TimeoutError
+                    chunk = os.read(child.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    output.extend(chunk[:_EVENT_LIMIT + 1 - len(output)])
+                child.wait(timeout=deadline - time.monotonic())
+            except BaseException:
+                child.kill()
+                raise
+    return subprocess.CompletedProcess(argv, child.returncode, bytes(output))
+
+
 def run_review(
     request: ReviewRequest,
     approval_path: Path,
@@ -818,6 +951,8 @@ def run_review(
     audit_path: Path | None = None,
     sentinels: Mapping[str, Path] | None = None,
     forbidden_roots: Sequence[Path] = (),
+    expected_context: str | None = None,
+    guard: SourceGuard | None = None,
 ) -> tuple[ReviewEvidence, ...]:
     """Invoke exactly once after approval, offline capabilities and OS proof pass.
 
@@ -826,6 +961,10 @@ def run_review(
     """
     stage = request.stage_dir.expanduser().resolve()
     try:
+        context = review_context(approval_path, review_codex_home, runner,
+                                 forbidden_roots=forbidden_roots, guard=guard)
+        if expected_context is not None and context != expected_context:
+            raise ReviewFailure("approval_required")
         executable = (codex_path or Path(shutil.which("codex") or "")).expanduser().resolve()
         if not executable.is_file() or not Path("/usr/bin/sandbox-exec").is_file():
             raise ReviewFailure("isolated Codex review is unavailable")
@@ -837,18 +976,21 @@ def run_review(
             codex_path=executable,
             forbidden_roots=forbidden_roots,
             forbidden_markers=request.forbidden_markers,
+            guard=guard,
         )
-        try:
-            payload = json.loads(approval_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ReviewFailure("review approval cannot be read") from error
-        if ReviewApproval.from_dict(payload).status != "approved":
-            raise ReviewFailure("review approval is not approved")
         version = _offline_capability_check(process, runner)
-        validate_review_approval(payload, review_codex_home, version)
         if sentinels is None:
             raise ReviewFailure("real sandbox isolation proof is required")
-        probe_os_isolation(process, sentinels)
+        probe_os_isolation(process, sentinels, guard)
+
+        def check_authorization():
+            if (process.profile_path.is_symlink()
+                    or process.profile_path.read_text() != _sandbox_profile(stage, review_codex_home, executable)
+                    or context != review_context(approval_path, review_codex_home, runner,
+                                                 forbidden_roots=forbidden_roots, version=version, guard=guard)):
+                raise ReviewFailure("approval_required")
+
+        check_authorization()
         if audit_path is not None:
             # Keep the exact envelope and flag names locally. Never retain JPEGs,
             # executable paths, environment values or account identifiers here.
@@ -857,6 +999,7 @@ def run_review(
                 {
                     "schema_version": 1,
                     "approval": "approved",
+                    "context_digest": context,
                     "profile_digest": isolation_profile_digest(),
                     "flags": [arg for arg in process.argv if arg.startswith("--")],
                     "manifest": json.loads(process.prompt),
@@ -867,11 +1010,13 @@ def run_review(
         _record_event(stage, "disclosure", DISCLOSURE)
         if event_callback:
             event_callback("disclosure")
+        check_authorization()
         _record_event(stage, "invocation")
         if event_callback:
             event_callback("invocation")
         try:
-            completed = runner(
+            invoke = _bounded_provider if runner is subprocess.run else runner
+            completed = invoke(
                 ["/usr/bin/sandbox-exec", "-f", str(process.profile_path), *process.argv],
                 input=process.prompt,
                 cwd=stage,
@@ -881,30 +1026,28 @@ def run_review(
                 text=True,
                 timeout=120,
             )
-        except (OSError, subprocess.SubprocessError, TimeoutError) as error:
-            raise ReviewFailure("review provider failed once without retry") from error
+        except Exception:
+            raise ReviewFailure("review provider failed once without retry") from None
         if completed.returncode != 0:
+            if _usage_limit(version, completed):
+                raise ReviewFailure("codex_usage_limit")
             raise ReviewFailure("review provider failed once without retry")
-        if (
-            process.output_path.is_symlink()
-            or not process.output_path.is_file()
-            or process.output_path.stat().st_size > 8388608
-        ):
-            raise ReviewFailure("review returned no bounded regular file")
         try:
-            payload = json.loads(process.output_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ReviewFailure("review provider returned malformed evidence") from error
+            payload, _ = read_review_json(process.output_path)
+        except (OSError, ValueError, RecursionError):
+            raise ReviewFailure("review provider returned malformed evidence") from None
         evidence = validate_evidence(payload, request.assets)
         _atomic_json(
             stage / "review-evidence.json",
             {"status": "validated", "items": [item.to_dict() for item in evidence]},
         )
         return evidence
+    except ArchiveUnavailable:
+        raise
     except ReviewFailure as error:
         _record_failure(stage, error)
         raise
-    except Exception as error:
+    except Exception:
         failure = ReviewFailure("review_failed")
         _record_failure(stage, failure)
-        raise failure from error
+        raise failure from None

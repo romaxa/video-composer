@@ -17,7 +17,7 @@ Replace variables in the last two commands with actual paths. Use `--help` on an
 
 ### A small folder
 
-Choose clips yourself and name them in playback order, or arrange copies in a separate folder. Keep the originals intact. The simple composer stops once it has enough video. It skips links and repeated hard links. Two separate copies of the same file can still contribute footage. Use the trip workflow for content-based deduplication.
+Choose clips yourself and name them in playback order, or arrange copies in a separate folder. Keep the originals intact. The simple composer stops once it has enough video. It skips symbolic links and counts repeated hard links and byte-identical copies only once. Use the trip workflow to include subfolders.
 
 ### A large or nested trip
 
@@ -68,14 +68,21 @@ Open the printed `.osp` path in OpenShot, save your work and close the project b
 
 ```sh
 project="$job/attempt-001/first-film.osp"
-scripts/edit-film inspect "$project"
-revision=$(scripts/edit-film inspect "$project" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])')
-scripts/edit-film shorten "$project" --scene 2 --frames 150 --revision "$revision"
+snapshot=$(scripts/edit-film inspect "$project") && printf '%s\n' "$snapshot"
+```
+
+Check the numbered scenes locally. The output can contain private paths and labels. Continue only if scene 2 is the intended clip and lasts more than 150 frames. Keep the same terminal session. If you save the project again, start over with a new inspection.
+
+```sh
+revision=$(printf '%s\n' "$snapshot" | python3 -c 'import json,sys; print(json.load(sys.stdin)["revision"])') &&
+  scripts/edit-film shorten "$project" --scene 2 --frames 150 --revision "$revision"
 ```
 
 Use the actual verified attempt and its latest revision. Scene numbers begin at 1. One second equals 30 frames. `remove` closes the gap. `insert` adds after a scene, or at the beginning with scene 0. `insert` and `replace` also take `--index` and `--query`. Preview results with `scripts/edit-film find --index "$job/index.json" --query mountain`. The search uses indexed paths and available tags. It will not infer an unseen mountain from an unlabeled recording.
 
 Each successful change creates a separate `edit-001`, `edit-002` or later folder with `film.osp`, `film.mp4`, `changes.json` and a verification report. Keep using the most recent saved project for later changes. Use OpenShot directly for multiple active tracks, transitions, gaps, time remapping or overlapping clips.
+
+**Editing limits.** Keep the project closed while a script is editing it. Use only the index from the same trip. Keyword search can match several recordings and the editor selects the first unused interval that fits. It cannot guarantee a particular take or enforce the original trip's protected moments and exclusions. Use OpenShot directly for ambiguous matches or constrained edits. Save manual changes to a separate copy if you need to resume the original verified job later.
 
 ## Review and share
 

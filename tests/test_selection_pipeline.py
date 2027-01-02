@@ -15,6 +15,7 @@ from unittest.mock import patch
 from video_composer import cli, pipeline
 from video_composer.model import Source
 from video_composer.preflight import PreflightResult, ToolPaths
+from video_composer.verify import hash_file
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "compose"
@@ -86,11 +87,13 @@ class SelectionPipelineTest(unittest.TestCase):
                 def create_project(self, scenes: list[dict[str, object]], destination: Path) -> None:
                     self.scenes = scenes
                     destination.write_bytes(b"osp")
+                    self._saved_sha256 = hash_file(destination)
 
                 def reopen_and_export(
                     self, _project: Path, destination: Path, _frames: int
                 ) -> dict[str, object]:
                     destination.write_bytes(b"mp4")
+                    self._exported_sha256 = hash_file(destination)
                     return {"overview": {}, "files": []}
 
             adapter = Adapter()

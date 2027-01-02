@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 import importlib.util
 import hashlib
 import json
@@ -13,7 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fixtures import create_boundary_media
+from fixtures import create_boundary_media, create_media
 from video_composer.model import CutList, Scene, Source
 from video_composer.openshot_cli import OpenShotCLI
 from video_composer.pipeline import ComposeRequest, compose
@@ -45,6 +46,31 @@ class VerifierPublicContractTest(unittest.TestCase):
         self.assertIsNotNone(module, "native export verification requires video_composer.verify")
 
 
+class SourceCandidateTest(unittest.TestCase):
+    def test_last_sample_uses_one_in_window_picture(self) -> None:
+        from video_composer.verify import _source_candidates
+
+        # OpenShot maps each group of five output frames to source 0,1,2,3,3.
+        # At 40/30 the next group's first PTS rounds down to 1333 ms.
+        video = {"r_frame_rate": "24/1", "avg_frame_rate": "24/1"}
+        pts = [round(Fraction(n * 1000, 24)) for n in range(36)]
+
+        def last(stop, stamps):
+            scene = Scene("source.mkv", 5, stop, 10, stop + 5, False)
+            frames = json.dumps({"frames": [{"pts": 2000 + t} for t in stamps]})
+            result = subprocess.CompletedProcess([], 0, frames, "")
+            with patch.object(subprocess, "run", return_value=result):
+                return _source_candidates(FFPROBE, scene, scene.timeline_out_frame - 1,
+                                          (2000, Fraction(1, 1000)), video)
+
+        for stop, frame in ((32, 25), (33, 26), (34, 27)):
+            with self.subTest(stop=stop):
+                self.assertEqual((Fraction(pts[frame], 1000),), last(stop, pts))
+        self.assertEqual((Fraction(39, 30),), last(40, pts))
+        self.assertEqual((Fraction(30, 30),), last(31, pts))
+        self.assertEqual((Fraction(31, 30),), last(32, pts[:23] + pts[24:]))
+
+
 @unittest.skipUnless(NATIVE, "requires VC_NATIVE=1")
 class NativeExportTest(unittest.TestCase):
     def _compose(self, root: Path) -> tuple[dict, Path, Path, Path]:
@@ -53,6 +79,90 @@ class NativeExportTest(unittest.TestCase):
         create_boundary_media(FFMPEG, source, 60)
         report = compose(ComposeRequest(source, work, 60, openshot_path=OPENSHOT, ffmpeg_path=FFMPEG, ffprobe_path=FFPROBE))
         return report, source, work, work / "first-film.osp"
+
+    def test_native_frame_rate_conversion(self) -> None:
+        self._check_native_conversion(13)
+
+    def test_native_last_frame_conversion(self) -> None:
+        self._check_native_conversion(25)
+
+    def _check_native_conversion(self, change: int) -> None:
+        from video_composer.verify import VerificationError, verify_freshness
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source, work = root / "source", root / "work"
+            source.mkdir()
+            first = source / "01-change.mp4"
+            subprocess.run([
+                FFMPEG, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                f"color=red:s=320x180:r=24,drawbox=color=blue:t=fill:enable='gte(n,{change})'",
+                "-frames:v", "26", "-c:v", "libx264", "-preset", "ultrafast", str(first),
+            ], check=True, timeout=30)
+            second = create_media(FFMPEG, source / "02-green.mp4", with_audio=False, duration_seconds=60,
+                                  color="green")
+            for path, count in ((first, 26), (second, 1800)):
+                decoded = subprocess.check_output([
+                    FFPROBE, "-v", "error", "-count_frames", "-select_streams", "V:0",
+                    "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(path),
+                ], timeout=30)
+                self.assertEqual(count, int(decoded))
+
+            try:
+                report = compose(ComposeRequest(source, work, 60, openshot_path=OPENSHOT,
+                                                ffmpeg_path=FFMPEG, ffprobe_path=FFPROBE))
+            except VerificationError as error:
+                self.fail(f"Correct frame-rate conversion rejected: {error}")
+            self.assertEqual("verified", report["status"])
+            self.assertEqual(1800, report["actual_frames"])
+            self.assertEqual(report, json.loads((work / "report.json").read_text()))
+            movie, project = work / "first-film.mp4", work / "first-film.osp"
+            self.assertEqual((str(movie), str(project)), (report["mp4_path"], report["osp_path"]))
+            verify_freshness(project, movie, report)
+            reopened = report["reopened_scenes"]
+            self.assertEqual(2, len({row["clip_id"] for row in reopened}))
+            self.assertEqual([(str(first), 0, 32), (str(second), 32, 1800)], [
+                (row["source_path"], row["timeline_start_frame"], row["timeline_end_frame"]) for row in reopened
+            ])
+
+            positions = "between(n,15,17)+between(n,31,32)" if change == 13 else "between(n,29,33)"
+            rgb = subprocess.check_output([
+                FFMPEG, "-v", "error", "-nostdin", "-i", str(movie), "-vf",
+                f"select='{positions}',scale=1:1", "-frames:v", "5",
+                "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+            ], timeout=30)
+            self.assertEqual(15, len(rgb))
+            colors = [tuple(rgb[i:i + 3]) for i in range(0, 15, 3)]
+            red, blue, green = (255, 0, 0), (0, 0, 255), (0, 128, 0)
+            expected = (((red,), (red, blue), (blue,), (blue,), (green,)) if change == 13 else
+                        ((red,), (red,), (blue,), (green,), (green,)))
+            for observed, choices in zip(colors, expected):
+                self.assertTrue(any(max(abs(x - y) for x, y in zip(observed, color)) <= 10
+                                    for color in choices), colors)
+            print(f"24 to 30 fps RGB with change at source frame {change}: {colors}")
+
+    def test_last_frame_cut_controls(self) -> None:
+        from test_export_guards import _picture_case
+        from video_composer.verify import VerificationError, verify_movie
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            blue = ",drawbox=color=blue:t=fill:enable='gte(n,{})'"
+            first = _picture_case(root / "change.mp4", seconds=None, picture=(
+                "color=red:s=160x90:r=24:d=2" + blue.format(25) + ",trim=end_frame=26"))
+            second = _picture_case(root / "green.mp4", seconds=None, picture="color=green:s=160x90:r=30:d=60")
+            cut = CutList(1, 30, 1800, (Scene(str(first), 0, 32, 0, 32, False),
+                                       Scene(str(second), 0, 1768, 32, 1800, False)), ())
+            for change, green, error in ((31, 32, None), (32, 32, 31), (31, 31, 31), (31, 33, 32)):
+                with self.subTest(change=change, green=green):
+                    picture = ("color=red:s=160x90:r=30:d=60" + blue.format(change)
+                               + f",drawbox=color=green:t=fill:enable='gte(n,{green})'")
+                    movie = _picture_case(root / f"film-{change}-{green}.mp4", picture=picture)
+                    if error is None:
+                        self.assertEqual(1800, verify_movie(FFMPEG, FFPROBE, movie, cut)["actual_frames"])
+                    else:
+                        with self.assertRaisesRegex(VerificationError, rf"Scene image.*frame {error}\b"):
+                            verify_movie(FFMPEG, FFPROBE, movie, cut)
 
     def test_reopen_audio_silence_boundaries_and_edit_isolation(self) -> None:
         from video_composer.verify import verify_freshness, verify_movie, verify_project

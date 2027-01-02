@@ -22,6 +22,25 @@ def media(name, day=None, length=1800):
 
 
 class ScreeningTests(unittest.TestCase):
+    def test_invalid_cached_measure_is_recomputed(self):
+        from video_composer.archive import digest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = media("a.mp4")
+            args = FF, source, 0, 60, root
+            with patch.object(subprocess, "check_output", return_value=bytes(quality.SIZE * 12)) as decode:
+                expected = quality._inspect(*args)
+                slot, = root.glob("screen-*.json")
+                for field, value in (("samples", True), ("samples", 1), ("penalty", -1.0),
+                                     ("flags", ["unknown"]), ("flags", [False])):
+                    changed = dict(expected, **{field: value})
+                    key = slot.stem[len("screen-"):]
+                    slot.write_text(json.dumps(dict(key=key, result=changed, digest=digest([key, changed]))))
+                    decode.reset_mock()
+                    self.assertEqual(quality._inspect(*args), expected)
+                    decode.assert_called_once()
+
     def test_partial_cover_freeze_and_blur(self):
         covered = bytes([5] * 2100 + [200] * 204)
         self.assertIn("dark", quality.measure(covered * 8)["flags"])

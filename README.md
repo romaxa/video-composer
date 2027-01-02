@@ -18,7 +18,9 @@ The [agent guide](docs/agent-guide.md) is also included as `AGENTS.md` in the re
 
 ## Choose a workflow
 
-**0.1.0-rc.7** is a command-line preview. The two starting points serve different collections.
+**0.1.0-rc.8** is a command-line preview. This release adds [recovery for interrupted trip jobs](docs/trip-jobs.md#find-the-stopping-point), checks more of the exported picture and sound, and supports preview extraction with FFmpeg 9.1.
+
+Choose a starting point based on your collection.
 
 | What you have | Start here | How it chooses footage |
 | --- | --- | --- |
@@ -81,7 +83,7 @@ If the archive spans multiple trips, inspect the groups in the index. A gap of m
 
 The local planner checks for unusually dark, frozen, blurry or shaky footage. It can still miss a bad shot or flag an intentional one. These checks cannot identify the funniest moment or recognize a person. Use `--selection time` to skip screening.
 
-For a single uninterrupted run, omit `--index-only` from the first command. The output goes in an `attempt-001` folder. On interruption, rerun the resume command. Read [the workflow guide](docs/workflows.md) for selection, editing, recovery and common failures.
+For a single uninterrupted run, omit `--index-only` from the first command. The output goes in an `attempt-001` folder. After an interruption, check the [recovery instructions](docs/trip-jobs.md#recover-an-export-and-open-the-latest-cut) before retrying. If OpenShot might still be writing, check the original session first. Read [the workflow guide](docs/workflows.md) for selection, editing, recovery and common failures.
 
 ## Improve the edit
 

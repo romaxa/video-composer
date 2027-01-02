@@ -45,7 +45,7 @@ For requested music, see docs/soundtrack.md. A `previewed` result opens `index.h
 
 ## Revise a saved edit
 
-Use `scripts/edit-film inspect` on the exact saved project. Use the returned revision for a scripted change. For insertion or replacement check `scripts/edit-film find` against the trip index and verify the result fits the request. Preserve the prior project. The editor supports one continuous track at 30 fps. When a project exceeds those limits, explain the issue and use manual OpenShot editing. See docs/workflows.md.
+Use `scripts/edit-film inspect` once on the exact saved project and keep that response for both scene selection and the revision. If the project changes, inspect again. Keep raw inspection and search output private. Both can contain local paths and labels. For insertion or replacement check `scripts/edit-film find` against the same trip index. It uses keywords and the edit selects the first unused interval that fits. Use OpenShot directly if the choice is ambiguous, if protected moments or exclusions apply, or if you cannot verify the requested footage. Preserve the prior project. The editor supports one continuous track at 30 fps. When a project exceeds those limits, explain the issue and use manual OpenShot editing. See docs/workflows.md.
 
 ## Report a failure
 

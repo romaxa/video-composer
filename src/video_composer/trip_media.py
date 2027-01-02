@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from bisect import bisect_left, bisect_right
 from dataclasses import replace
 from datetime import datetime
@@ -187,7 +190,39 @@ def render_photo(ffmpeg, photo, dest, motion, length):
     )
 
 
-def insert_photos(cut, plan, target, folder, ffmpeg, mode):
+def restore_photo_clips(archive, folder, work, evidence):
+    """Validate each original and local derivative. Copy into a fresh attempt only."""
+    expected = archive._photo_plan()
+    if len(evidence) != len(expected) or (folder / "photos").is_symlink():
+        raise ValueError("invalid_pending_cut")
+    if work:
+        (work / "photos").mkdir(mode=0o700)
+    clips, copies, updated = {}, {}, []
+    for number, ((photo, length), row) in enumerate(zip(expected, evidence), 1):
+        old = folder / "photos" / f"photo-{number:03d}.mp4"
+        clip = Source.from_dict(row["clip"])
+        if (clip.path != old or old.is_symlink() or not old.is_file()
+                or row != dict(original=photo.to_dict(), clip=clip.to_dict(), mode=archive.photo_mode)
+                or clip.has_audio or clip.duration_frames != length or clip.capture_day != photo.capture_day
+                or old.stat().st_size != clip.size or old.stat().st_mtime_ns != clip.mtime_ns
+                or hash_file(old) != clip.sha256
+                or archive.guard.read_source(lambda: hash_file(photo.path)) != photo.sha256):
+            raise ValueError("invalid_pending_cut")
+        clips[str(old)] = clip
+        if work:
+            dest = work / "photos" / old.name
+            with old.open("rb") as source, dest.open("xb") as target:
+                shutil.copyfileobj(source, target)
+            if hash_file(dest) != clip.sha256 or dest.stat().st_size != clip.size:
+                raise ValueError("invalid_pending_cut")
+            copy = replace(clip, path=dest, mtime_ns=dest.stat().st_mtime_ns)
+            updated.append(dict(row, clip=copy.to_dict()))
+            copies[str(old)] = copy
+            archive.note_source(photo.path, "photo")
+    return clips, copies, updated
+
+
+def insert_photos(cut, plan, target, folder, ffmpeg, mode, *, guard=None):
     """Insert separate silent clips at shot boundaries, preserving reserved ranges."""
     folder.mkdir(mode=0o700)
     scenes = list(cut.scenes) if cut else []
@@ -198,7 +233,18 @@ def insert_photos(cut, plan, target, folder, ffmpeg, mode):
     evidence = []
     for i, (photo, length) in enumerate(plan, 1):
         dest = folder / f"photo-{i:03d}.mp4"
-        source = render_photo(ffmpeg, photo, dest, mode == "motion", length)
+        if guard:
+            with tempfile.TemporaryDirectory(dir=folder) as stage:
+                temporary = Path(stage) / dest.name
+
+                def render():
+                    temporary.unlink(missing_ok=True)
+                    return render_photo(ffmpeg, photo, temporary, mode == "motion", length)
+
+                source = replace(guard.read_source(render, paths=(photo.path,)), path=dest)
+                temporary.replace(dest)
+        else:
+            source = render_photo(ffmpeg, photo, dest, mode == "motion", length)
         sources.append(source)
         pos = round(i * len(scenes) / (len(plan) + 1))
         if photo.capture_day and dates == sorted(dates):

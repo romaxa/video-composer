@@ -58,7 +58,7 @@ scripts/trip --source "$media/pilot-source" --group all --seconds 60 \
 | `dense` | Twelve positions per twelve-second window | None |
 | `action` | Every half second plus boundaries | Up to six pictures around each peak, including the approach and follow-through |
 
-The action pass uses about 24 base requests per minute of **source video** plus two calibration calls per job. Multiple short clips and exclusions can increase this. The job checks its minimum budget before analysis. It covers all clips before spending extra calls in rounds across sources. It prioritizes model peaks and unfinished actions within each clip, then checks motion cues. Camera movement alone cannot confirm an action. Look for `denied` in `vision-sampling.json` when the budget runs out. For LAN, preparation stages possible positions at six per second plus boundaries. Review the larger manifest before approving. Changing the sampling policy requires a new job.
+The action pass uses about 24 base requests per minute of **source video** plus two calibration calls each time a run needs new model observations. Multiple short clips and exclusions can increase this. The job checks its minimum budget before analysis. It covers all clips before spending extra calls in rounds across sources. It prioritizes model peaks and unfinished actions within each clip, then checks motion cues. Camera movement alone cannot confirm an action. Look for `denied` in `vision-sampling.json` when the budget runs out. For LAN, preparation stages possible positions at six per second plus boundaries. Review the larger manifest before approving. Changing the sampling policy requires a new job.
 
 In any visual sampling mode, a requested action with supporting cues can borrow time from lower-priority views after a complete cut fits. The limit on **each** side is two seconds for a jump or turn and four for a fall or spin. The editor keeps the original action intact and avoids protected intervals, exclusions and detected obstructions. It can move a shared cut into an adjacent lower-priority view without repeating frames. It stops before another action. Strict filters such as `only jumps` or a nonempty `forbid` list disable this extra context. A shortfall still stops export.
 
@@ -99,15 +99,26 @@ scripts/trip --source "$media/pilot-source" --group all --work "$media/lan-check
   --analysis-brief "overview" --prepare-vision
 ```
 
-Preparation creates a private `vision-stage` with regenerated JPEGs, a manifest and a pending `vision-grant.json`. It sends nothing. The staged set includes possible refinements, up to 512 MiB. The transfer budget counts calls, not preparation time. Inspect the recipient, revision, number of images, size, digest and sample contents. The owner can change just the decision field to `approved` or `rejected`. An agent needs an actual decision for the displayed manifest. A previous Codex receipt cannot authorize this job. On approval only, run
+Preparation creates a private `vision-stage` with regenerated JPEGs, a manifest and a pending `vision-grant.json`. It sends nothing and uses no model calls. The staged set includes possible refinements, up to 512 MiB. If preparation stops, the `resume` command in `run-report.json` keeps `--prepare-vision`. It rebuilds the set in the same job and checks the images before publishing `vision-manifest.json`.
+
+Inspect the recipient, revision, number of images, size, digest and sample contents. The owner can change just the decision field to `approved` or `rejected`. An agent needs an actual decision for the displayed manifest. A previous Codex receipt cannot authorize this job. After approval, use the command in the completed preparation report. For the first set in a fresh job, run
 
 ```sh
 scripts/trip --resume "$media/lan-check" --vision-approval "$media/lan-check/vision-grant.json" --summary
 ```
 
+Running `--prepare-vision` again keeps earlier images and decisions. A fresh set gets a separate folder and pending receipt. Check `stage` in the active manifest for its folder and `--vision-approval` in the saved command for the exact receipt. Even identical pictures in the new set need a fresh decision. Failed preparation leaves the last published set active.
+
 Only the fixed instruction, model settings, ordered JPEGs, opaque per-batch identifiers and relative offsets are sent for analysis. Originals, names, notes, audio and GPS stay local. Both staged images and model observations are sensitive. Keep the job private. Changing the recipient, model or approved images requires a new preparation.
 
 ## Check results and continue
+
+Check `reason` in the local `run-report.json` before resuming.
+
+- **Connection lost.** A temporary failure gets up to 300 seconds for the request and its retries together, subject to the remaining call budget. The job continues automatically with the same model if the server recovers. Direct Ollama retries check the pinned revision again before resending. After `vision_unavailable`, restore the same service and resume. A revision mismatch stops the job.
+- **Approval required.** For LAN, repeat the approved `--vision-approval` command above. Before each inference attempt, including retries, the job rechecks the grant and manifest. Analysis requires the exact approved JPEGs in order. A new LAN job using `--vision-reuse` without a grant reads only validated observations from the previous job. A cache miss stops with `approval_required` before any server request.
+- **Call limit reached.** Each run that needs new observations starts with two calibration requests. Calibration, analysis and their retries each consume a call before transmission, even if interrupted. A run served entirely from cache needs no calibration. Resume keeps the original budget in `vision-budget.json`. Waiting cannot clear `budget_exhausted`. It can also mean the initial budget cannot cover the base pass. Optional refinements can be denied while the base cut still completes.
+- **Invalid budget.** New jobs create the counter before saving `trip.json`. The recipe pins the counter version and job ID. A missing, damaged or foreign counter stops analysis with `invalid_budget` before any server request. Restore the latest counter from this job only if its usage is known. Otherwise keep the job and start a separate one with an explicit limit.
 
 For a cost comparison, save a copy of each job's `run-report.json` **before** running `--resume`. Each invocation replaces that file. `scripts/check-vision` reads the latest invocation's processing time and request counts. A cached resume can show zero requests even when earlier attempts used the model. For a job that needed several attempts, use `cumulative_processing_seconds` for elapsed processing time and add the request counts and bytes from each saved report once. Keep those reports private.
 

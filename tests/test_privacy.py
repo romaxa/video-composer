@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
 from pathlib import Path
 import tempfile
+import traceback
 import unittest
+from unittest.mock import patch, Mock
 
-from video_composer import review
+from video_composer import pipeline, review, trip
 from video_composer.model import Source
 
 
@@ -14,6 +19,64 @@ JPEG = b"\xff\xd8\xff\xda\x00\x02\x00\xff\xd9"
 
 
 class PrivacyTest(unittest.TestCase):
+    def test_review_resume_redaction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            process, _, request = self._process(root)
+            home = Path(process.environment["CODEX_HOME"])
+            receipt, job = root / "approval.json", root / "job"
+            review.write_review_approval(receipt, review.ReviewApproval(
+                1, "approved", "private-account", "private-workspace", "2000-01-03T00:00:00Z",
+                home, "codex-cli 0.180.0", review.isolation_profile_digest(), True))
+            traces, calls = [], []
+            execute = trip.execute
+
+            def runner(argv, **kwargs):
+                if argv[-1] == "--version":
+                    return Mock(returncode=0, stdout="codex-cli 0.180.0")
+                if argv[-1] == "--help":
+                    return Mock(returncode=0, stdout=" ".join(review.REQUIRED_CODEX_OPTIONS))
+                calls.append(kwargs["input"])
+                if len(calls) == 1:
+                    event = dict(type="turn.failed", error=dict(message="You’ve hit your usage limit. provider-private"))
+                    return Mock(returncode=1, stdout=json.dumps(event), stderr="secret-token")
+                raise RuntimeError("provider-private secret-token")
+
+            def run(*args, **kwargs):
+                try:
+                    return execute(*args, **kwargs, review_runner=runner)
+                except review.ReviewFailure:
+                    traces.append(traceback.format_exc())
+                    raise
+
+            def probe(_, path):
+                return Source(path, 1, path.stat().st_mtime_ns, 1800, False)
+
+            def preview(_, path, frame, out):
+                out.write_bytes(JPEG)
+
+            flags = ["--review-codex-home", str(home), "--review-approval", str(receipt), "--summary"]
+            source = request.assets[0].source.path.parent
+            with (patch.object(trip, "execute", side_effect=run), patch.object(trip, "run_preflight"),
+                  patch.object(pipeline, "_probe_video", side_effect=probe),
+                  patch.object(pipeline, "_write_preview", side_effect=preview),
+                  patch.object(review.shutil, "which", return_value="/bin/echo"),
+                  patch.object(review, "probe_os_isolation")):
+                for args, reason in [
+                    (["--source", str(source), "--work", str(job), "--review-mode", "codex"], "codex_usage_limit"),
+                    (["--resume", str(job)], "review_failed"),
+                ]:
+                    out, err = io.StringIO(), io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        self.assertEqual(trip.main(args + flags), 1)
+                    self.assertEqual(json.loads(out.getvalue())["reason"], reason)
+                    self.assertNotIn(str(root), out.getvalue() + err.getvalue())
+                    traces.extend((out.getvalue(), err.getvalue()))
+            self.assertEqual(len(calls), 2)
+            traces.extend(p.read_text() for p in job.rglob("*.json"))
+            for marker in ("provider-private", "secret-token", "private-account", "private-workspace"):
+                self.assertNotIn(marker, "".join(traces + calls))
+
     def _process(self, root: Path) -> tuple[review.ReviewProcess, dict[str, Path], review.ReviewRequest]:
         stage, home = root / "stage", root / "dedicated-home"
         stage.mkdir()

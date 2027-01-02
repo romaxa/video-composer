@@ -6,16 +6,23 @@ from dataclasses import asdict
 import hashlib
 import ipaddress
 import os
-from .archive import digest
 from dataclasses import dataclass
 import http.client
 import json
 import math
 from pathlib import Path
 import re
+import socket
+import ssl
 import subprocess
+import tempfile
+import threading
 import time
 from urllib.parse import urlsplit
+
+from .archive import digest, read
+from .checkpoints import check_work
+from .recovery import RecoveryWindow
 
 
 class VisionError(ValueError):
@@ -160,42 +167,142 @@ def response_format(profile, count, probe):
 class VisionClient:
     def __init__(self, profile, limit, stats, budget=None):
         self.budget = budget
+        self.recovery = RecoveryWindow() if budget is not None else None
+        self.progress = None
+        self.authorize = None
         self.profile, self.limit, self.stats = profile, limit, stats
+
+    def _remaining(self):
+        seconds = self.recovery.remaining() if self.recovery else 120
+        if seconds <= 0:
+            raise VisionError("vision_unavailable")
+        return seconds
 
     def request(self, method, path, body=None):
         url = urlsplit(self.profile.origin)
         _check_token_transport(self.profile, url)
-        cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        conn = cls(url.hostname, url.port, timeout=120)
         headers = {"Content-Type": "application/json", "Accept-Encoding": "identity"}
         if self.profile.token_env:
             token = os.environ.get(self.profile.token_env, "")
             if not re.fullmatch(r"[!-~]{1,4096}", token):
                 raise VisionError("missing_token")
             headers["Authorization"] = "Bearer " + token
-        deadline = time.monotonic()+120
+        deadline = time.monotonic() + min(120, self._remaining())
+
+        def timeout():
+            left = min(deadline - time.monotonic(), self._remaining())
+            if left <= 0:
+                raise VisionError("connection_timeout")
+            return left
+
+        tls = ssl.create_default_context() if url.scheme == "https" else None
+        conn = (http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout(), context=tls)
+                if tls else http.client.HTTPConnection(url.hostname, url.port, timeout=timeout()))
+        response = timer = watchdog = None
         try:
+            # Establish TCP separately so the TLS handshake shares the same deadline.
+            http.client.HTTPConnection.connect(conn)
+            # HTTP/1.0 can detach the socket during getresponse. Keep a private
+            # descriptor so a dribbling header or chunk cannot evade the deadline.
+            watchdog = socket.socket(fileno=os.dup(conn.sock.fileno()))
+
+            def stop():
+                try:
+                    watchdog.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            timer = threading.Timer(timeout(), stop)
+            timer.start()
+            if tls:
+                conn.sock.settimeout(timeout())
+                conn.sock = tls.wrap_socket(conn.sock, server_hostname=url.hostname)
+            conn.sock.settimeout(timeout())
             conn.request(method, path, body, headers)
+            stream = conn.sock
+            stream.settimeout(timeout())
             response = conn.getresponse()
+            stream.settimeout(timeout())
             if response.status == 503 or (response.status == 500 and b"cuda" in response.read(4096).lower()):
                 raise VisionError("temporary_failure")
             if response.status != 200:
                 raise VisionError("http_error")
             raw = bytearray()
             while len(raw) <= 262144:
-                if time.monotonic() > deadline:
-                    raise VisionError("connection_timeout")
+                stream.settimeout(timeout())
                 part = response.read1(262145-len(raw))
                 if not part:
                     break
                 raw.extend(part)
             if len(raw) > 262144:
                 raise VisionError("oversize_response")
-            return parse_json(raw)
-        except (OSError, http.client.HTTPException):
+            timeout()
+            result = parse_json(raw)
+            timeout()
+            return result
+        except ssl.SSLCertVerificationError:
+            raise VisionError("invalid_certificate") from None
+        except socket.timeout:
+            raise VisionError("connection_timeout") from None
+        except (OSError, http.client.IncompleteRead):
             raise VisionError("connection_failed") from None
+        except http.client.HTTPException:
+            raise VisionError("http_error") from None
         finally:
+            if timer:
+                timer.cancel()
+                timer.join()
+            if watchdog:
+                watchdog.close()
+            if response:
+                response.close()
             conn.close()
+
+    def _verify_revision(self, tags):
+        if not isinstance(tags, dict) or not isinstance(tags.get("models"), list) or not any(
+                isinstance(m, dict) and m.get("name") == self.profile.model
+                and m.get("digest") == self.profile.revision and not m.get("remote_host")
+                and not m.get("remote_model") for m in tags["models"]):
+            raise VisionError("model_revision_mismatch")
+
+    def _request_with_recovery(self, method, path, body=None, *, before_send=None):
+        delay = 1
+        retry = False
+        while True:
+            self._remaining()
+            if self.budget:
+                self.budget.check()
+            try:
+                if retry and self.recovery and method == "POST" and self.profile.backend == "ollama":
+                    self._verify_revision(self.request("GET", "/api/tags"))
+                    self._remaining()
+                if before_send:
+                    before_send()
+                if retry:
+                    self.stats["retries"] += 1
+                if self.progress:
+                    self.progress("vision")
+                self._remaining()
+                reply = self.request(method, path, body) if body is not None else self.request(method, path)
+                self._remaining()
+                if self.recovery:
+                    self.recovery.reset()
+                return reply
+            except VisionError as error:
+                self._remaining()
+                if str(error) not in ("temporary_failure", "connection_failed", "connection_timeout"):
+                    raise
+                if not self.recovery:
+                    if retry or method != "POST":
+                        raise
+                    time.sleep(.25)
+                else:
+                    left = self._remaining()
+                    self.budget.check()
+                    # Leave the final second for one last attempt.
+                    self.recovery.wait(min(delay, left-1) if left > 1 else left)
+                    delay = min(15, 2 * delay)
+                retry = True
 
     def _call(self, text, images, positions, *, probe=False, output_format=None):
         if not 1 <= len(images) <= 6 or len(images) != len(positions):
@@ -216,12 +323,17 @@ class VisionClient:
         body = json.dumps(payload).encode()
         if len(body) > 8*1024*1024:
             raise VisionError("oversize_request")
-        for attempt in range(2):
-            if attempt and stats["probe_calls"] + stats["vision_calls"] >= self.limit:
+
+        def reserve():
+            if stats["probe_calls"] + stats["vision_calls"] >= self.limit:
                 raise VisionError("budget_exhausted")
-            if not probe and self.profile.scope == "lan":
-                if not getattr(self, "authorize", None) or self.authorize() != images:
+            if self.profile.scope == "lan" and (self.budget or not probe):
+                if not self.authorize:
                     raise VisionError("approval_required")
+                authorized = self.authorize()
+                if not authorized or (not probe and authorized != images):
+                    raise VisionError("approval_required")
+            self._remaining()
             if self.budget:
                 self.budget.reserve()
             stats["probe_calls" if probe else "vision_calls"] += 1
@@ -230,14 +342,8 @@ class VisionClient:
             stats[counter] = stats.get(counter, 0)+len(body)
             if not probe:
                 stats["sent_frames"] += len(images)
-            try:
-                reply = self.request("POST", "/v1/chat/completions", body)
-                break
-            except VisionError as error:
-                if attempt or str(error) not in ("temporary_failure", "connection_failed", "connection_timeout"):
-                    raise
-                stats["retries"] += 1
-                time.sleep(0.25)
+
+        reply = self._request_with_recovery("POST", "/v1/chat/completions", body, before_send=reserve)
         try:
             choice, = reply["choices"]
             if reply["model"] != (self.profile.response_model or self.profile.model) or choice["finish_reason"] != "stop":
@@ -250,13 +356,10 @@ class VisionClient:
         return parse_json(content)
 
     def probe(self, ffmpeg):
+        if self.budget:
+            self.budget.check()
         if self.profile.backend == "ollama":
-            tags = self.request("GET", "/api/tags")
-            if not isinstance(tags, dict) or not isinstance(tags.get("models"), list) or not any(
-                    isinstance(m, dict) and m.get("name") == self.profile.model
-                    and m.get("digest") == self.profile.revision and not m.get("remote_host")
-                    and not m.get("remote_model") for m in tags["models"]):
-                raise VisionError("model_revision_mismatch")
+            self._verify_revision(self._request_with_recovery("GET", "/api/tags"))
         images = calibration(ffmpeg)
         prompt = 'Which supplied picture is completely black? Return JSON only: {"black_id":"p1"} or {"black_id":"p2"}.'
         for i in (1, 2):
@@ -282,18 +385,22 @@ def _private_json(path, data):
     path.chmod(0o600)
 
 
-def stage_manifest(root, profile, recipe, batches, ffmpeg):
-    """Materialize only a finite authorized set. No connection during preparation."""
-    from .vision import previews
-    stage = root/"vision-stage"
-    stage.mkdir(mode=0o700, exist_ok=False)
+def _stage_images(stage, batches, ffmpeg, guard):
+    from .vision import VisionBatch, previews
     entries = {}
     total = 0
     for batch in batches:
-        for frame, data in zip(batch.samples, previews(ffmpeg, batch, stage)):
+        pending = tuple(f for f in batch.samples if f"{batch.source.sha256}:{f}" not in entries)
+        if not pending:
+            continue
+        subset = VisionBatch(batch.source, batch.window, pending)
+        def decode():
+            return previews(ffmpeg, subset, stage)
+        images = guard.read_source(decode, paths=(batch.source.path,)) if guard else decode()
+        if len(images) != len(pending):
+            raise VisionError("invalid_batch")
+        for frame, data in zip(pending, images):
             key = f"{batch.source.sha256}:{frame}"
-            if key in entries:
-                continue
             total += len(data)
             if total > 512 * 1024**2:
                 raise VisionError("manifest_too_large")
@@ -302,34 +409,84 @@ def stage_manifest(root, profile, recipe, batches, ffmpeg):
                 os.fchmod(f.fileno(), 0o600)
                 f.write(data)
             entries[key] = [name, hashlib.sha256(data).hexdigest()]
-    manifest = dict(images=entries, bytes=total)
-    _private_json(root/"vision-manifest.json", manifest)
-    _private_json(root/"vision-grant.json", _grant(root, profile, manifest, recipe, "pending"))
+    return dict(stage=stage.name, images=entries, bytes=total)
+
+
+def _stage_folder(root, manifest):
+    if not isinstance(manifest, dict):
+        raise VisionError("invalid_stage")
+    name = manifest.get("stage", "vision-stage")  # Legacy manifest.
+    if (not isinstance(name, str) or not re.fullmatch("vision-stage(-[a-f0-9]{16})?", name)
+            or (root/name).is_symlink()):
+        raise VisionError("invalid_stage")
+    return root/name
+
+
+def grant_path(root, manifest):
+    stage = _stage_folder(root, manifest)
+    return (root if stage.name == "vision-stage" else stage)/"vision-grant.json"
+
+
+def _checked_images(folder, manifest, keys=None):
+    from .review import validate_review_attachment, validate_review_jpeg
+    entries = manifest["images"]
+    images = []
+    for key in entries if keys is None else keys:
+        name, checksum = entries[key]
+        file = validate_review_attachment(folder/name, folder)
+        validate_review_jpeg(file)
+        data = file.read_bytes()
+        if hashlib.sha256(data).hexdigest() != checksum:
+            raise VisionError("changed_thumbnail")
+        if keys is not None:
+            images.append(data)
+    return images
+
+
+def stage_manifest(root, profile, recipe, batches, ffmpeg, *, guard=None):
+    """Publish the active manifest last. Never replace an existing decision."""
+    current = root/"vision-manifest.json"
+    first = not any(os.path.lexists(path) for path in
+                    (root/"vision-stage", current, root/"vision-grant.json"))
+    name = "vision-stage" if first else "vision-stage-" + os.urandom(8).hex()
+    with tempfile.TemporaryDirectory(prefix="vision-work-", dir=root) as tmp:
+        stage = Path(tmp)/name
+        stage.mkdir(mode=0o700)
+        manifest = _stage_images(stage, batches, ffmpeg, guard)
+        _checked_images(stage, manifest)
+        _private_json(stage/"vision-manifest.json", manifest)
+        previous = read(current)
+        if previous and "stage" not in previous:
+            # Pre-generation jobs only had the root copy of their manifest.
+            _private_json(stage/"legacy-manifest.json", previous)
+        pending = _grant(root, profile, manifest, recipe, "pending")
+        if not first:
+            _private_json(stage/"vision-grant.json", pending)
+        if guard:
+            guard.check_root()
+        check_work()
+        stage.rename(root/name)
+        if first:
+            _private_json(root/"vision-grant.json", pending)
+        _private_json(current, manifest)
     return manifest
 
 
 def check_grant(root, path, profile, manifest, recipe, keys=None):
-    from .review import validate_review_attachment, validate_review_jpeg
     try:
+        folder = _stage_folder(root, manifest)
         if not path or path.is_symlink() or path.stat().st_nlink != 1:
+            raise VisionError("approval_required")
+        current = root/"vision-manifest.json"
+        if (current.is_symlink() or current.stat().st_nlink != 1
+                or parse_json(current.read_bytes()) != manifest):
+            raise VisionError("approval_required")
+        profile_path = recipe.get("vision", {}).get("profile")
+        if profile_path and check_profile(profile_path) != profile:
             raise VisionError("approval_required")
         expected = _grant(root, profile, manifest, recipe, "approved")
         if parse_json(path.read_bytes()) != expected:
             raise VisionError("approval_required")
-        folder = root/"vision-stage"
-        if folder.is_symlink():
-            raise VisionError("invalid_stage")
-        entries = manifest["images"]
-        images = []
-        for key in entries if keys is None else keys:
-            name, checksum = entries[key]
-            file = validate_review_attachment(folder/name, folder)
-            validate_review_jpeg(file)
-            data = file.read_bytes()
-            if hashlib.sha256(data).hexdigest() != checksum:
-                raise VisionError("changed_thumbnail")
-            if keys is not None:
-                images.append(data)
-        return images
+        return _checked_images(folder, manifest, keys)
     except (OSError, KeyError, ValueError, TypeError, IndexError):
         raise VisionError("approval_required") from None

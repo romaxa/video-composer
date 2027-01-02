@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 from .model import FPS
-from .pipeline import _write_preview, write_json_atomic
+from .pipeline import _check_archive_before_publish, _guarded_source_read, _write_preview, write_json_atomic
 from .review import validate_review_attachment, validate_review_jpeg
 from .sampling import action_bursts, vision_schedule, refine_windows
 from .vision_select import ACTION, exclusions, intersects, select_events, trace_events
@@ -58,7 +58,7 @@ def previews(ffmpeg, batch, folder):
         subprocess.run([ffmpeg, "-v", "error", "-nostdin", "-protocol_whitelist", "file",
                         "-ss", f"{start/FPS:.9f}", "-i", str(batch.source.path), "-map", "0:V:0",
                         "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
-                        "-vf", vf, "-vsync", "0", "-frames:v", str(len(batch.samples)),
+                        "-vf", vf, "-fps_mode", "passthrough", "-frames:v", str(len(batch.samples)),
                         "-q:v", "4", "-start_number", "0", str(Path(tmp)/"a%06d.jpg")],
                        capture_output=True, timeout=90, check=True)
         for i, frame in enumerate(batch.samples):
@@ -144,12 +144,14 @@ def vision_cut(request, archive, target):
     config = archive.vision
     profile = archive.vision_profile
     stats = archive.details["vision"]
-    budget = Budget(archive.root, config["max_calls"])
+    budget = Budget.for_job(archive.root, config)
     cache = VisionCache(archive, profile, request.ffmpeg_path)
     client = VisionClient(profile, budget.limit, stats, budget)
+    client.progress = request.progress
     rules = config.get("rules", {})
     policy = config.get("sampling", "adaptive")
-    batches = plan_batches(archive.catalog, policy, rules=rules)
+    sources = {s.sha256: s for s in archive.catalog}
+    batches = _guarded_source_read(archive, lambda: plan_batches(archive.catalog, policy, rules=rules))
     write_json_atomic(request.work_dir/"vision-sampling.json", dict(
         base=[dict(sha256=b.source.sha256, frames=b.samples) for b in batches],
         minimum_calls=len(batches)+2))
@@ -160,30 +162,44 @@ def vision_cut(request, archive, target):
     cold = not budget.used and not config.get("reuse")
 
     def process(batch, i):
+        if (sources.get(batch.source.sha256) != batch.source or not 1 <= len(batch.samples) <= 6
+                or any(type(f) is not int or not 0 <= f < batch.source.duration_frames
+                       for f in batch.samples) or tuple(sorted(set(batch.samples))) != batch.samples):
+            raise VisionError("invalid_observation")
+        reply = None
         if offline:
             key = cache.staged_key(batch)
-        else:
+            reply = cache.load_batch(key, len(batch.samples), prior_only=True)
+            if reply is None:
+                raise VisionError("approval_required")
+        elif profile.scope == "local":
+            reply = cache.cached_observation(batch)
+        images = None
+        if reply is None:
             if cold and budget.used >= budget.limit:
                 raise VisionError("budget_exhausted")
             images = (archive.approved(batch) if profile.scope == "lan" else
-                      previews(request.ffmpeg_path, batch, request.work_dir))
+                      _guarded_source_read(archive, lambda: previews(request.ffmpeg_path, batch, request.work_dir),
+                                           paths=(batch.source.path,)))
             key = cache.key(batch, images)
-        reply = cache.load_batch(key, len(batch.samples))
+            reply = cache.load_batch(key, len(batch.samples))
         if reply is None:
-            if offline:
-                raise VisionError("approval_required")
             if profile.scope == "lan":
                 client.authorize = lambda: archive.approved(batch)
             if not stats["probe_calls"]:
                 client.probe(request.ffmpeg_path)
             reply = client.observe(images, batch.positions)
             cache.save_batch(key, reply)
+            archive.note_source(batch.source.path)
         else:
             stats["cached_frames"] += len(batch.samples)
+            archive.note_source(batch.source.path, "vision")
+        if images is not None and profile.scope == "local":
+            cache.save_observation_key(batch, images, key)
         rows.extend(bind(batch, reply, i))
     for i, batch in enumerate(batches):
         process(batch, i)
-    from .quality import motion_cues
+    from .quality import _window, motion_cues
     refined, denied = [], []
     base_rows = list(rows)
     dark = {}
@@ -200,15 +216,25 @@ def vision_cut(request, archive, target):
 
     queues = []
     for source in archive.catalog:
-        spans = dark[source.sha256] = []
-        cues = list(motion_cues(request.ffmpeg_path, source, dark_spans=spans))
+        motion = cache.load_motion(source)
+        if motion is None:
+            def measure_motion():
+                spans = []
+                return list(motion_cues(request.ffmpeg_path, source, dark_spans=spans)), spans
+            motion = _guarded_source_read(archive, measure_motion, paths=(source.path,))
+            cache.save_motion(source, *motion)
+            archive.note_source(source.path)
+        else:
+            archive.note_source(source.path, "motion")
+        cues, dark[source.sha256] = motion
         if policy == "action":
             cues.extend(request.local_event_cues)
-            bursts = action_bursts(source, base_rows, cues, exclusions(source, rules))
+            bursts = _guarded_source_read(archive, lambda: action_bursts(
+                source, base_rows, cues, exclusions(source, rules)))
             queues.append([VisionBatch(source, i, frames) for i, frames in enumerate(bursts)])
         elif policy == "adaptive":
             cues.extend(request.local_event_cues)
-            wanted = refine_windows(source, base_rows, cues)
+            wanted = _guarded_source_read(archive, lambda: refine_windows(source, base_rows, cues))
             groups = []
             blocked = exclusions(source, rules)
             for f in wanted:
@@ -233,19 +259,20 @@ def vision_cut(request, archive, target):
     write_json_atomic(request.work_dir/"vision-observations.json", dict(model=profile.model,
                       revision=profile.revision, events=rows))
     events = merge_observations(rows, archive.catalog, rules)
-    from .quality import _inspect
-    sources = {s.sha256: s for s in archive.catalog}
     def inspect(event):
         event["dark_spans"] = dark[event["sha256"]]
         length = min(12*FPS, event["end"]-event["start"])
         if length >= FPS:
             start = max(event["start"], min(event["end"]-length, event["peak_frame"]-length//2))
-            measure = _inspect(request.ffmpeg_path, sources[event["sha256"]], start, length, archive.cache)
+            measure = _window(request.ffmpeg_path, sources[event["sha256"]], start, length,
+                              archive.cache, archive.guard, archive, cache.decoder, reuse=cache.roots[1:])
             event["penalty"] = measure["penalty"]
             if "dark" in measure["flags"] and not intersects(start, start+length, event["dark_spans"]):
                 event["signs"] = sorted(set(event["signs"]) | {"dark"})
     def choose():
-        return select_events(archive.catalog, events, request.analysis_brief, target, rules, archive.moments)
+        _check_archive_before_publish(archive)
+        return _guarded_source_read(archive, lambda: select_events(
+            archive.catalog, events, request.analysis_brief, target, rules, archive.moments))
 
     for event in events:
         inspect(event)

@@ -434,10 +434,7 @@ def select_cut_list(
         asset = by_id.get(item.asset_id)
         if asset is None:
             raise ReviewFailure("unknown evidence asset_id")
-        start = asset.source_frame + round(item.in_ms * FPS / 1000)
-        end = asset.source_frame + round(item.out_ms * FPS / 1000)
-        if not 0 <= start < end <= asset.source.duration_frames:
-            raise ReviewFailure("mapped evidence interval is outside source bounds")
+        start, end = item.frame_range(asset)
         candidates.append(
             CandidateInterval(
                 asset.source,

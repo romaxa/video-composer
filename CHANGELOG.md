@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.1.0-rc.8 · Resume interrupted trips and verify the finished cut
+
+- [Resume a trip](docs/trip-jobs.md#find-the-stopping-point) in its original job folder. The job can wait for a disconnected drive, preserve a complete index, and reuse validated screening results when the inputs are unchanged. A shortfall report helps you decide how much more footage you need.
+- [Recover an export](docs/trip-jobs.md#recover-an-export-and-open-the-latest-cut) after a stop. Video Composer checks the previous OpenShot job before it starts another render. It can reuse a verified export or rebuild a saved cut in a fresh attempt. An incomplete movie stays separate. Resume follows the original project through multiple edits and skips revisions of separate Save As copies.
+- The composer counts byte-identical copies only once and checks frame timing, picture samples around scene boundaries and stereo audio coverage. It also checks that the saved project and movie still match their verification records.
+- [Optional visual analysis](docs/vision.md#check-results-and-continue) tracks the job budget across retries. External thumbnail review remains off by default.
+- Preview extraction works with FFmpeg 9.1 and the FFmpeg 8.1.2 build bundled with Jellyfin.
+- Keep existing jobs intact when upgrading. If an older report lacks enough information for verification, use a fresh job folder. Scripted revisions still use basic keyword matching. Review [editing limits](docs/trip-jobs.md#edit-a-saved-project) before using them.
+
 ## 0.1.0-rc.7 · English guides and command-line messages
 
 - Follow the [trip and editing guide](docs/trip-jobs.md) and [local selection guide](docs/local-selection.md) in English.

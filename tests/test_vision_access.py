@@ -2,10 +2,18 @@
 import contextlib
 import io
 import json
+from pathlib import Path
+import shlex
+import tempfile
+import unittest
+from collections import Counter
 from unittest.mock import patch
 
-from video_composer import trip, vision_provider as vp
+from video_composer import pipeline, trip, vision, vision_provider as vp
 from video_composer.archive import read
+from video_composer.model import Source
+from video_composer.recovery import RecoveryWindow
+from video_composer.vision_cache import Budget
 
 if __package__:
     from .test_vision import VisionCase
@@ -13,7 +21,227 @@ else:
     from test_vision import VisionCase
 
 
+class VisionJobRecovery(unittest.TestCase):
+    """Use synthetic index entries and JPEGs without running any model or codec."""
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="vision-"))).resolve()
+        self.job = self.root / "job"
+        self.src = self.root / "clips"
+        self.src.mkdir()
+        (self.src / "one.mp4").write_bytes(b"fixture")
+        self.profile = self.root / "profile.json"
+        self.profile.write_text(json.dumps(dict(scope="lan", origin="http://192.168.2.10:9000",
+            backend="llama-swap", model="fixture", revision="a"*64, local_only=True)))
+        self.args = ["--source", str(self.src), "--work", str(self.job), "--summary",
+                     "--selection", "vision", "--analysis-brief", "overview",
+                     "--vision-profile", str(self.profile), "--vision-max-calls", "1"]
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        stack.enter_context(patch.object(vp.VisionClient, "request", side_effect=AssertionError("sent data")))
+        request = pipeline.ComposeRequest
+        stack.enter_context(patch.object(pipeline, "ComposeRequest", side_effect=lambda *a, **kw:
+            request(*a, **kw, ffprobe_path="/usr/bin/true", ffmpeg_path="/usr/bin/true")))
+        stack.enter_context(patch.object(pipeline, "_probe_video", side_effect=lambda _, path:
+            Source(path, path.stat().st_size, path.stat().st_mtime_ns, 1800, True)))
+        stack.enter_context(patch.object(vision, "plan_batches", side_effect=lambda catalog, *a, **kw:
+            list(vision.split_batches(catalog[0], list(range(7))))))
+        self.jpg = b"\xff\xd8\xff\xda\x00\x02\xff\xd9"
+
+    def resume(self, status):
+        report = read(self.job / "run-report.json")
+        self.assertEqual(report["status"], status, report)
+        command = shlex.split(report["resume"])
+        self.assertEqual(command[:3], ["scripts/trip", "--resume", str(self.job)])
+        self.assertIn("--summary", command)
+        return command[1:]
+
+    def test_interrupted_index_stays_index_only(self):
+        with patch.object(trip.TripCache, "index", side_effect=KeyboardInterrupt):
+            self.assertEqual(trip.main(self.args + ["--index-only"]), 130)
+        command = self.resume("interrupted")
+        self.assertIn("--index-only", command)
+        self.assertEqual(trip.main(command), 0)
+        self.assertNotIn("--index-only", self.resume("indexed"))
+        self.assertFalse(list(self.job.glob("attempt-*")))
+
+    def test_interrupted_preparation_and_new_grant(self):
+        def decode(_, batch, stage):
+            if batch.window and interrupt:
+                raise OSError("lost access")
+            return [self.jpg] * len(batch.samples)
+
+        def prepare(args):
+            with patch.object(vision, "previews", side_effect=decode):
+                return trip.main(args)
+
+        interrupt = True
+        self.assertEqual(prepare(self.args + ["--prepare-vision"]), 1)
+        command = self.resume("failed")
+        self.assertIn("--prepare-vision", command)
+        manifest = self.job / "vision-manifest.json"
+        self.assertFalse(manifest.exists())
+        interrupt = False
+        self.assertEqual(prepare(command), 0)
+        approved = self.resume("prepared")
+        self.assertNotIn("--prepare-vision", approved)
+        grant = Path(approved[approved.index("--vision-approval") + 1])
+        self.assertEqual(read(grant)["decision"], "pending")
+        grant.write_text(json.dumps(dict(read(grant), decision="approved")))
+        picture = self.job / "vision-stage" / "a0000000.jpg"
+        saved = [path.read_bytes() for path in (manifest, grant, picture)]
+        profile, recipe = vp.check_profile(self.profile), read(self.job / "trip.json")
+        interrupt = True
+        self.assertEqual(prepare(command), 1)
+        self.assertEqual(saved, [path.read_bytes() for path in (manifest, grant, picture)])
+        vp.check_grant(self.job, grant, profile, read(manifest), recipe)
+        interrupt = False
+
+        write = vp._private_json
+        def fail_publication(path, data):
+            if path == manifest:
+                raise OSError("disk full")
+            write(path, data)
+
+        with patch.object(vp, "_private_json", side_effect=fail_publication):
+            self.assertEqual(prepare(self.resume("failed")), 1)
+        self.assertEqual(saved, [path.read_bytes() for path in (manifest, grant, picture)])
+        vp.check_grant(self.job, grant, profile, read(manifest), recipe)
+        self.assertEqual(prepare(self.resume("failed")), 0)
+        new = self.resume("prepared")
+        pending = Path(new[new.index("--vision-approval") + 1])
+        self.assertNotEqual(grant, pending)
+        self.assertEqual(read(pending)["decision"], "pending")
+        self.assertEqual(saved[1:], [path.read_bytes() for path in (grant, picture)])
+        for path in (grant, pending):
+            with self.assertRaisesRegex(vp.VisionError, "approval_required"):
+                vp.check_grant(self.job, path, profile, read(manifest), recipe)
+        pending.write_text(json.dumps(dict(read(pending), decision="approved")))
+        vp.check_grant(self.job, pending, profile, read(manifest), recipe)
+
+    def test_old_partial_stage_and_invalid_replacement(self):
+        self.assertEqual(trip.main(self.args + ["--index-only"]), 0)
+        command = self.resume("indexed")
+        self.assertIn("--prepare-vision", command)
+        partial = self.job / "vision-stage" / "a0000000.jpg"
+        partial.parent.mkdir()
+        partial.write_bytes(b"partial")
+        manifest = self.job / "vision-manifest.json"
+        with patch.object(vision, "previews", side_effect=lambda _, batch, stage:
+                          [b"bad"] * len(batch.samples)):
+            self.assertEqual(trip.main(command), 1)
+        self.assertFalse(manifest.exists())
+        with patch.object(vision, "previews", side_effect=lambda _, batch, stage:
+                          [self.jpg] * len(batch.samples)):
+            self.assertEqual(trip.main(self.resume("failed")), 0)
+        command = self.resume("prepared")
+        receipt = Path(command[command.index("--vision-approval") + 1])
+        self.assertEqual(receipt.parent.name, read(manifest)["stage"])
+        self.assertEqual(read(receipt)["decision"], "pending")
+        self.assertEqual(partial.read_bytes(), b"partial")
+        self.assertEqual(read(self.job / "vision-budget.json")["used"], 0)
+
+    def test_lost_or_foreign_budget_after_restart(self):
+        self.profile.write_text(json.dumps(dict(read(self.profile), scope="local",
+            origin="http://127.0.0.1:9000")))
+        self.assertEqual(trip.main(self.args + ["--index-only"]), 0)
+        command = self.resume("indexed")
+        counter = self.job / "vision-budget.json"
+        self.assertEqual(read(counter).get("used"), 0)
+        config = read(self.job / "trip.json")["vision"]
+        Budget.for_job(self.job, config).reserve()
+        self.assertEqual(read(counter)["used"], 1)
+        other = self.root / "other"
+        self.args[self.args.index("--work")+1] = str(other)
+        self.assertEqual(trip.main(self.args + ["--index-only"]), 0)
+        counter.unlink()
+        with patch.object(trip, "run_preflight", return_value=type("P", (), {"ok": True})), \
+                patch.object(pipeline, "OpenShotCLI", side_effect=AssertionError("started export")):
+            for data in (None, (other / "vision-budget.json").read_bytes()):
+                if data:
+                    counter.write_bytes(data)
+                self.assertEqual(trip.main(command), 1)
+                self.assertEqual(read(self.job / "run-report.json")["reason"], "invalid_budget")
+                self.assertEqual(counter.read_bytes() if counter.exists() else None, data)
+
+
 class VisionAccess(VisionCase):
+    def test_recovery_grant_and_budget(self):
+        self.media()
+        self.lan()
+        job = self.root/"job"
+        grant, manifest = job/"vision-grant.json", job/"vision-manifest.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                patch.object(vp.VisionClient, "request", side_effect=AssertionError("prepare sent data")):
+            self.assertEqual(trip.main(self.args()+["--prepare-vision"]), 0)
+        grant.write_text(json.dumps(dict(read(grant), decision="approved")))
+        resume = ["--resume", str(job), "--vision-approval", str(grant), "--summary"]
+        picture = job/"vision-stage"/"a0000000.jpg"
+        used = 0
+        for path, replacement, fail_at in (
+                (manifest, b'{"images":{}}', 3), (grant, b'{}', 3),
+                (picture, picture.read_bytes()+b"x", 3), (self.profile, b'{}', 3),
+                (grant, b'{}', 1)):
+            saved = path.read_bytes()
+            calls = []
+
+            def transport(client, method, endpoint, body=None):
+                self.assertEqual(method, "POST")
+                calls.append(body)
+                if len(calls) >= fail_at:
+                    raise vp.VisionError("temporary_failure" if len(calls) == fail_at else "unexpected_retry")
+                reply = json.dumps(dict(black_id=f"p{len(calls)}"))
+                return dict(model="fixture", choices=[dict(finish_reason="stop", message=dict(content=reply))])
+
+            def revoke(delay):
+                path.write_bytes(replacement)
+
+            try:
+                with patch.object(vp, "RecoveryWindow", return_value=RecoveryWindow(sleep=revoke)), \
+                        patch.object(vp.VisionClient, "request", transport), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                        patch.object(trip, "run_preflight", return_value=type("P", (), {"ok": True})):
+                    self.assertEqual(trip.main(resume), 1)
+            finally:
+                path.write_bytes(saved)
+            self.assertEqual(len(calls), fail_at)
+            report = read(job/"run-report.json")
+            self.assertEqual(report["reason"], "approval_required")
+            used += fail_at
+            self.assertEqual(read(job/"vision-budget.json")["used"], used)
+            stats = report["vision"]
+            self.assertEqual(stats["bytes_sent"], sum(map(len, calls)))
+            self.assertEqual(stats["probe_bytes"], sum(map(len, calls[:2])))
+            self.assertEqual(stats["vision_bytes"], sum(map(len, calls[2:])))
+            self.assertEqual(stats["accepted_frames"], 0)
+            self.assertEqual(stats["sent_frames"], 6 if fail_at == 3 else 0)
+
+    def test_invalid_or_spent_budget(self):
+        path = self.root/"vision-budget.json"
+        for used, limit in ((1, 2), (1, True), (True, 1), (-1, 1), (2, 1)):
+            path.write_text(json.dumps(dict(used=used, limit=limit)))
+            with self.assertRaisesRegex(vp.VisionError, "invalid_budget"):
+                Budget(self.root, 1)
+        path.write_text("{")
+        with self.assertRaisesRegex(vp.VisionError, "invalid_budget"):
+            Budget(self.root, 1)
+        path.unlink()
+        budget = Budget(self.root, 1)
+        client = vp.VisionClient(vp.check_profile(self.profile), 1, Counter(), budget)
+        client.recovery = RecoveryWindow(sleep=lambda _: self.fail("slept without budget"))
+        with patch.object(client, "request", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                client.observe([b"img"], [0])
+        self.assertEqual(Budget(self.root, 1).used, 1)
+        client = vp.VisionClient(client.profile, 1, Counter(), Budget(self.root, 1))
+        with patch.object(client, "request", side_effect=AssertionError("spent budget contacted server")), \
+                self.assertRaisesRegex(vp.VisionError, "budget_exhausted"):
+            client.probe(None)
+        path.write_text(json.dumps(dict(used=0, limit=1)))
+        with self.assertRaisesRegex(vp.VisionError, "invalid_budget"):
+            budget.reserve()
+
     def lan(self):
         p = self.server.profile()
         # Mock private address only. Tests intercept requests or route them to loopback.

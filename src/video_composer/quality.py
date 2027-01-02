@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import subprocess
 from bisect import bisect_right
 from itertools import accumulate
 
-from .archive import digest, read
+from .archive import decoder_identity, digest, read
 from .model import FPS
 from .pipeline import write_json_atomic
+from .recovery import progress
 
 WIDTH, HEIGHT, RATE = 64, 36, 6
 SIZE = WIDTH * HEIGHT
@@ -79,12 +81,8 @@ def measure(raw):
 
 
 def _inspect(ffmpeg, media, start, length, cache):
-    key = digest([1, media.sha256, start, length, WIDTH, HEIGHT, RATE])
-    slot = cache / ("screen-" + key + ".json")
-    saved = read(slot)
-    result = saved.get("result")
-    if result and saved.get("digest") == digest([key, result]):
-        return result
+    if cache is not None:
+        return _window(ffmpeg, media, start, length, cache, None, None, decoder_identity(ffmpeg))
     raw = subprocess.check_output(
         [
             ffmpeg,
@@ -114,14 +112,50 @@ def _inspect(ffmpeg, media, start, length, cache):
     )
     if len(raw) // SIZE + 1 < length * RATE // FPS:
         raise ValueError("Incomplete preview")
-    result = measure(raw)
-    write_json_atomic(slot, dict(result=result, digest=digest([key, result])))
+    return measure(raw)
+
+
+def _measurement(result, length):
+    if not isinstance(result, dict) or set(result) != {"samples", "flags", "penalty"}:
+        return False
+    n, flags, penalty = result["samples"], result["flags"], result["penalty"]
+    return (type(n) is int and n > 0 and length * RATE // FPS - 1 <= n <= math.ceil(length * RATE / FPS) + 1
+            and isinstance(flags, list) and flags == [f for f in ("dark", "frozen", "soft", "shake") if f in flags]
+            and type(penalty) is float and 0 <= penalty <= 341 and round(penalty, 3) == penalty)
+
+
+def _window(ffmpeg, media, start, length, cache, guard, checkpoint, decoder, *, reuse=()):
+    key = digest([2, decoder, media.sha256, start, length, WIDTH, HEIGHT, RATE, FPS])
+    slot = cache / ("screen-" + key + ".json")
+    for root in (cache, *reuse):
+        saved = read(root / slot.name)
+        result = saved.get("result")
+        if (media.sha256 and saved.get("key") == key and _measurement(result, length)
+                and saved.get("digest") == digest([key, result])):
+            if checkpoint:
+                checkpoint.counts["screen_reused"] += 1
+                checkpoint.note_source(media.path, "screen")
+            return result
+
+    def decode():
+        result = _inspect(ffmpeg, media, start, length, None)
+        if not _measurement(result, length):
+            raise ValueError("Invalid preview measurement")
+        return result
+
+    result = guard.read_source(decode, paths=(media.path,)) if guard else decode()
+    if media.sha256:
+        write_json_atomic(slot, dict(key=key, result=result, digest=digest([key, result])))
+    if checkpoint:
+        checkpoint.counts["screen_completed"] += 1
+        checkpoint.note_source(media.path)
     return result
 
 
-def screen(ffmpeg, catalog, windows, protected, cache):
+def screen(ffmpeg, catalog, windows, protected, cache, *, guard=None, checkpoint=None):
     """Give each unreserved window a disjoint search region and prefer intact shots."""
     edges = [0, *accumulate(s.duration_frames for s in catalog)]
+    decoder = decoder_identity(ffmpeg) if cache is not None else None
     final = []
     rows = []
     for i, (start, stop) in enumerate(windows):
@@ -150,8 +184,10 @@ def screen(ffmpeg, catalog, windows, protected, cache):
             while cursor < at + span_length:
                 span = min(at + span_length, edges[pos + 1]) - cursor
                 try:
-                    info = _inspect(ffmpeg, catalog[pos], cursor - edges[pos], span, cache)
-                except (subprocess.SubprocessError, ValueError):
+                    args = ffmpeg, catalog[pos], cursor - edges[pos], span, cache
+                    info = (_window(*args, guard, checkpoint, decoder) if cache is not None
+                            else _inspect(*args))
+                except (OSError, subprocess.SubprocessError, ValueError):
                     info = dict(flags=["unreadable"], penalty=500)
                 flags.extend(info["flags"])
                 penalty = max(penalty, info["penalty"])
@@ -220,6 +256,10 @@ def motion_cues(ffmpeg, source, *, dark_spans=None):
             "-ss", str(start/FPS), "-i", str(source.path), "-map", "0:V:0", "-an",
             "-frames:v", str(60*RATE), "-vf", f"fps={RATE},scale={WIDTH}:{HEIGHT},format=gray",
             "-f", "rawvideo", "-"], stderr=subprocess.PIPE, timeout=90)
+        expected = min(60 * FPS, source.duration_frames - start) * RATE // FPS
+        if len(raw) % SIZE or len(raw) // SIZE + 1 < expected:
+            raise ValueError("Incomplete motion preview")
+        progress()
         if dark_spans is not None:
             for i in range(len(raw)//SIZE):
                 position = start + i*stride

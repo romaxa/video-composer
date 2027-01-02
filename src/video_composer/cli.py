@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 import shutil
@@ -13,7 +14,7 @@ import sys
 
 from . import annotations, soundtrack
 from .finish import finish
-from .pipeline import ComposeRequest, SelectionUnavailable, compose
+from .pipeline import ComposeRequest, SelectionUnavailable, WorkConflict, WorkUnavailable, compose
 from .outfits import OutfitSpec
 from .review import (
     ReviewApproval, ReviewFailure, isolation_profile_digest, read_codex_version,
@@ -25,7 +26,9 @@ from .preflight import (
     DEFAULT_FFPROBE,
     DEFAULT_OPENSHOT,
     ToolPaths,
+    output_conflict,
     run_preflight,
+    work_boundary_finding,
 )
 
 
@@ -203,7 +206,43 @@ def _approval_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def _reserve_auto_work(candidate: Path, work: Path, source: Path) -> None:
+    """Reserve the wrapper's original name without following a competing link."""
+    def resolve(path: Path, *, strict: bool = False) -> Path:
+        try:
+            return path.resolve(strict=strict)
+        except (OSError, RuntimeError) as error:
+            raise WorkUnavailable(
+                f"Cannot resolve {path}: {error}. Check access and repair any broken or cyclic symbolic link."
+            ) from error
+
+    def check_boundary():
+        if resolve(source, strict=True) != source:
+            raise WorkUnavailable(f"Source path changed: {source}")
+        boundary = work_boundary_finding(source, work)
+        if boundary:
+            raise WorkUnavailable(f"{boundary.message} {boundary.remediation}")
+
+    try:
+        if os.path.lexists(candidate):
+            raise WorkConflict(f"Output name already taken: {candidate}")
+        if resolve(candidate) != work:
+            raise WorkUnavailable(f"Output path changed: {candidate}")
+        check_boundary()
+        try:
+            candidate.mkdir(parents=True, exist_ok=False)
+        except FileExistsError as error:
+            if os.path.lexists(candidate):
+                raise WorkConflict(f"Output name already taken: {candidate}") from error
+            raise
+        if candidate.is_symlink() or resolve(candidate, strict=True) != work:
+            raise WorkUnavailable(f"Unsafe output path: {candidate}")
+        check_boundary()
+    except OSError as error:
+        raise WorkUnavailable(f"Cannot create {candidate}: {error}") from error
+
+
+def main(argv: list[str] | None = None, *, _auto_work: bool = False) -> int:
     parser = build_parser()
     try:
         arguments = parser.parse_args(argv)
@@ -243,11 +282,16 @@ def main(argv: list[str] | None = None) -> int:
             ToolPaths(arguments.openshot, arguments.ffmpeg, arguments.ffprobe),
         )
         if not preflight.ok:
+            if (_auto_work and len(preflight.findings) == 1 and os.path.lexists(arguments.work)
+                    and output_conflict(preflight.work_dir) == preflight.findings[0]):
+                raise WorkConflict(preflight.findings[0].message)
             for finding in preflight.findings:
                 print(f"Preflight error: {finding.message}", file=sys.stderr)
                 print(f"Fix: {finding.remediation}", file=sys.stderr)
             return EXIT_PREFLIGHT
         try:
+            if _auto_work:
+                _reserve_auto_work(arguments.work, preflight.work_dir, preflight.source_dir)
             report = compose(
                 ComposeRequest(
                     source_dir=preflight.source_dir,
@@ -265,6 +309,12 @@ def main(argv: list[str] | None = None) -> int:
                     progress=_show_progress,
                 )
             )
+        except (WorkConflict, WorkUnavailable) as error:
+            if _auto_work and isinstance(error, WorkConflict):
+                raise
+            print(f"Preflight error: {error}", file=sys.stderr)
+            print("Fix: Choose a new, writable --work folder.", file=sys.stderr)
+            return EXIT_PREFLIGHT
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             if isinstance(error, SelectionUnavailable):
                 print(f"Selection result ({error.result.status}): {error.result.message}", file=sys.stderr)

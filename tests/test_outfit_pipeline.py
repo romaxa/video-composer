@@ -239,6 +239,8 @@ class LocalIntegrationTest(unittest.TestCase):
     def test_real_ffmpeg_decodes_three_adjacent_frames_per_probe(self):
         from video_composer.model import Source
         from video_composer.preflight import DEFAULT_FFMPEG
+        from video_composer.vision import VisionBatch, previews
+        from hashlib import sha256
         import subprocess
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,12 +260,22 @@ class LocalIntegrationTest(unittest.TestCase):
                 check=True,
             )
             media = Source(path, 1, 1, 90, False)
+            # Check actual images against individual seeks. File numbers alone
+            # cannot detect duplicated frames filling the gap between bursts.
+            positions = (0, 1, 2, 60, 61, 62)
+            expected = []
+            for i in positions:
+                reference = root / f"single-{i}.jpg"
+                pipeline._write_preview(DEFAULT_FFMPEG, path, i, reference)
+                expected.append(sha256(reference.read_bytes()).hexdigest())
+            self.assertEqual(len(set(expected)), len(positions))
             seen = []
             for frames in pipeline._outfit_frame_batches(DEFAULT_FFMPEG, media, root):
                 for image, i in frames:
-                    self.assertGreater(image.stat().st_size, 0)
-                    seen.append(i)
-            self.assertEqual(seen, [0, 1, 2, 60, 61, 62])
+                    seen.append((i, sha256(image.read_bytes()).hexdigest()))
+            self.assertEqual(seen, list(zip(positions, expected)))
+            images = previews(DEFAULT_FFMPEG, VisionBatch(media, 0, positions), root)
+            self.assertEqual([sha256(image).hexdigest() for image in images], expected)
 
 
 if __name__ == "__main__":

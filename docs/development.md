@@ -7,7 +7,7 @@ This project runs directly from its source directory. The launchers add `src` to
 | Area | Main files | Responsibility |
 | --- | --- | --- |
 | Commands and preflight | `scripts/`, `cli.py`, `preflight.py` | Parse arguments, discover executables and reject overlapping source and work folders. |
-| Planning and recovery | `model.py`, `archive.py`, `trip.py`, `moments.py` | Index and deduplicate sources, allocate protected intervals, sample free time and resume jobs. |
+| Planning and recovery | `model.py`, `archive.py`, `recovery.py`, `trip.py`, `moments.py` | Index and deduplicate sources, allocate protected intervals, sample free time and resume jobs. |
 | Optional selection | `outfits.py`, `outfit_vision.swift`, `select.py`, `sampling.py`, `review.py` | Produce local evidence, apply constraints and gate optional thumbnail review. |
 | Visual selection | `vision.py`, `vision_provider.py`, `vision_cache.py`, `vision_select.py`, `vision_eval.py` | Sample frames, validate observations, select whole actions and measure verified cuts against separate labels. |
 | Assembly and verification | `pipeline.py`, `openshot_cli.py`, `verify.py` | Save a linked project, reopen, export and check the result against the plan. |
@@ -25,7 +25,11 @@ Use synthetic data for automated tests. Keep the original media and generated ou
 
 ```sh
 PYTHONPATH=src python3 -B -m unittest discover -s tests -v
-VC_NATIVE=1 PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+VC_NATIVE=1 \
+  VC_OPENSHOT="/Applications/OpenShot Video Editor.app/Contents/MacOS/openshot-qt" \
+  VC_FFMPEG="/Applications/Jellyfin.app/Contents/MacOS/ffmpeg" \
+  VC_FFPROBE="/Applications/Jellyfin.app/Contents/MacOS/ffprobe" \
+  PYTHONPATH=src python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 The native run creates temporary projects and exercises real OpenShot sessions. Some tests use FFmpeg or Swift even in the first command. Mocked external review tests exercise the approval and validation code without contacting a provider.
@@ -38,11 +42,25 @@ VC_MOTION=1 PYTHONPATH=src python3 -B -m unittest discover -s tests -p test_acti
 
 To set up that environment separately, use `python3 -m venv .venv`, activate it with `source .venv/bin/activate`, then run `python -m pip install opencv-python-headless`. Installing packages may require a download. The motion launcher can also reuse an existing offline uv cache. The optional ambience helper has its own dependencies in the [finishing guide](finishing.md).
 
+### Test a large unattended trip
+
+Allow **8 GB free** on the temporary volume outside the checkout. The test decodes and imports a one-second sample into OpenShot before generating two 40-second raw `uyvy422` MOV files at 1280 × 720 and 30 fps. The two originals and one copy need about 6.65 GB before the sample and export. The test uses synthetic media with no external requests.
+
+```sh
+VC_NATIVE=1 VC_LARGE=1 \
+  VC_OPENSHOT="/Applications/OpenShot Video Editor.app/Contents/MacOS/openshot-qt" \
+  VC_FFMPEG="/Applications/Jellyfin.app/Contents/MacOS/ffmpeg" \
+  VC_FFPROBE="/Applications/Jellyfin.app/Contents/MacOS/ffprobe" \
+  PYTHONPATH=src:tests python3 -B -m unittest -v test_trip.TripTest.test_large_unattended_export
+```
+
+Expect one passing test with no skips. It counts 1,200 decoded frames per original and requires at least 3,000,000,000 bytes across two distinct SHA-256 hashes. The copy and damaged file do not count. With standard input closed, the test runs `scripts/trip`, reopens the project in a fresh session and checks 1,800 frames, stereo sound and silence. It then runs the saved resume command and compares the source and output hashes and attempt folders. Temporary files disappear when the test exits normally.
+
 ## Build the source archive
 
 1. Update the version in `src/video_composer/__init__.py` and the release notes. Keep `release-files.txt` sorted, one reviewed relative path per line. Include the root `LICENSE` file with the complete MIT notice. Only the public credits guide at `reference/README.md` ships from the reference directory.
 2. Run the tests. Use `scripts/package-release` to create the source ZIP and checksum in `~/Movies/video-composer/releases`. To compare builds, specify a new directory with `--output`. Existing files are preserved.
-3. From the archive directory, verify the checksum with `shasum -a 256 -c video-composer-0.1.0-rc.7.zip.sha256`. Inspect the archive list and text for private material. Extract into a fresh folder, run the tests from there, run `scripts/doctor --demo`, and open the MP4 and OSP. Try an independent Mac before broad distribution.
+3. From the archive directory, verify the checksum with `shasum -a 256 -c video-composer-0.1.0-rc.8.zip.sha256`. Inspect the archive list and text for private material. Extract into a fresh folder, run the tests from there, run `scripts/doctor --demo`, and open the MP4 and OSP. Try an independent Mac before broad distribution.
 
 Write public guides in English. The packager checks every Markdown file on the release list for Cyrillic text, including the source for the public `AGENTS.md`. If it stops, translate the passage at the reported file and line, then rebuild. Review the wording manually too. This check detects Cyrillic characters only. Russian input examples belong in the automated tests.
 

@@ -231,20 +231,21 @@ def validate_cut_list(cut_list: CutList) -> None:
             raise ValueError("Source and output scene durations must match.")
         if scene.timeline_out_frame <= scene.timeline_in_frame:
             raise ValueError("Timeline scene ranges must be non-empty.")
-        key = (scene.source_path, scene.source_in_frame, scene.source_out_frame)
+        identity = source.sha256 or scene.source_path
+        key = (identity, scene.source_in_frame, scene.source_out_frame)
         if key in seen_ranges:
             raise ValueError("Duplicate source frame range in cut list.")
         seen_ranges.add(key)
-        source_ranges.setdefault(scene.source_path, []).append((scene.source_in_frame, scene.source_out_frame))
+        source_ranges.setdefault(identity, []).append((scene.source_in_frame, scene.source_out_frame))
         timeline = scene.timeline_out_frame
 
     if timeline != cut_list.target_frames:
         raise ValueError("Cut list timeline duration must equal target_frames exactly.")
-    for path, ranges in source_ranges.items():
+    for identity, ranges in source_ranges.items():
         ranges.sort()
         for previous, following in zip(ranges, ranges[1:]):
             if following[0] < previous[1]:
-                raise ValueError(f"Overlapping source frame ranges for {path}.")
+                raise ValueError(f"Overlapping source frame ranges for {identity}.")
 
 
 def _normalize_source(source: Source) -> Source:

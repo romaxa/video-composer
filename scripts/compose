@@ -14,12 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from video_composer import annotations, cli, soundtrack
 
 
-def output_folder(root: Path, title: str) -> Path:
+def output_folder(root: Path, title: str, *, attempted=()) -> Path:
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
     name = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower())[:64].strip("-") or "film"
     candidate = root / name
     version = 1
-    while os.path.lexists(candidate):
+    while candidate in attempted or os.path.lexists(candidate):
         version += 1
         candidate = root / f"{name}-{version:02d}"
     return candidate
@@ -42,7 +42,9 @@ def main() -> int:
     annotations.add_options(parser)
     soundtrack.add_options(parser)
     args = parser.parse_args()
-    work = output_folder(Path.home() / "Movies" / "video-composer", args.title or args.source.name)
+    root = Path.home() / "Movies" / "video-composer"
+    title = args.title or args.source.name
+    work = output_folder(root, title)
     command = ["compose", "--source", str(args.source), "--work", str(work), "--duration-seconds", args.seconds]
     if args.description is not None:
         command.extend(["--description", args.description])
@@ -80,7 +82,19 @@ def main() -> int:
             value = getattr(args, flag)
             if value is not None:
                 command.extend(["--" + flag.replace("_", "-"), str(value)])
-    result = cli.main(command)
+    attempted = set()
+    while True:
+        try:
+            result = cli.main(command, _auto_work=True)
+            break
+        except cli.WorkConflict as error:
+            attempted.add(work)
+            if len(attempted) >= 100:
+                print(f"Preflight error: {error}", file=sys.stderr)
+                print("Fix: Choose a different output title.", file=sys.stderr)
+                return cli.EXIT_PREFLIGHT
+            work = output_folder(root, title, attempted=attempted)
+            command[command.index("--work") + 1] = str(work)
     if result == 0:
         film = f"~/Movies/video-composer/{work.name}/first-film"
         watch = f"~/Movies/video-composer/{work.name}/finished" if args.finish is not None else film

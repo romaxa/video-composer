@@ -37,6 +37,7 @@ src/video_composer/annotation_travel.py
 src/video_composer/annotation_vision.py
 src/video_composer/annotations.py
 src/video_composer/archive.py
+src/video_composer/checkpoints.py
 src/video_composer/cli.py
 src/video_composer/edits.py
 src/video_composer/finish.py
@@ -53,6 +54,7 @@ src/video_composer/pipeline.py
 src/video_composer/preflight.py
 src/video_composer/quality.py
 src/video_composer/reaction.swift
+src/video_composer/recovery.py
 src/video_composer/review.py
 src/video_composer/sampling.py
 src/video_composer/select.py
